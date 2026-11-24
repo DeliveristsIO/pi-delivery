@@ -108,3 +108,26 @@ test('arguments are explicit and nothing but pi is called',t=>{
  const help=f.run(['--help']);ok(help);assert.match(help.stdout,/Usage: bash setup\.sh/);
  assert.equal(existsSync(f.unexpected),false,'setup.sh must not call npm, npx, curl, wget or python directly');
 });
+
+// pi-subagents validates every worker report with TypeBox, an optional peer it does not install itself.
+const peer=(f,withTypebox)=>{
+ const mods=join(f.agent,'npm','node_modules');mkdirSync(join(mods,'pi-subagents'),{recursive:true});
+ writeFileSync(join(mods,'pi-subagents','package.json'),'{"name":"pi-subagents","version":"0.86.0"}');
+ if(withTypebox){mkdirSync(join(mods,'typebox'),{recursive:true});
+  writeFileSync(join(mods,'typebox','package.json'),'{"name":"typebox","version":"1.0.0","exports":{"./compile":"./compile.mjs"}}');writeFileSync(join(mods,'typebox','compile.mjs'),'export const Compile=()=>{};');}
+};
+
+test('a pi-subagents install that cannot load TypeBox fails the bootstrap and names the fix',t=>{
+ const f=fixture(t);peer(f,false);const r=f.run(['--skip-verify']);
+ assert.equal(r.status,1,r.stdout+r.stderr);
+ assert.match(r.stderr,/typebox/);assert.match(r.stderr,/validator unavailable/);
+ assert.match(r.stderr,/npm install --prefix .*\.pi\/agent\/npm.* typebox/);
+ assert.equal(existsSync(f.unexpected),false,'the check reports the command, it never runs npm itself');
+ for(const p of resources)assert.equal(readlinkSync(join(f.agent,p)),join(f.project,p),'links are still made');
+});
+
+test('TypeBox next to pi-subagents passes; no pi-subagents directory and --check skip the peer check',t=>{
+ const f=fixture(t);peer(f,true);const r=f.run(['--skip-verify']);ok(r);assert.doesNotMatch(r.stderr,/typebox/);
+ const g=fixture(t);const plain=g.run(['--skip-verify']);ok(plain);assert.doesNotMatch(plain.stderr,/typebox/);
+ const h=fixture(t);peer(h,false);const check=h.run(['--check']);ok(check);assert.doesNotMatch(check.stderr+check.stdout,/validator unavailable/);
+});

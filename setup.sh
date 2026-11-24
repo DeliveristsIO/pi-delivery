@@ -79,12 +79,32 @@ link_resources() {
     printf '%s\n' "$out"
 }
 
+# pi-subagents validates every worker report with TypeBox, an optional peer it does not install. A Pi installed through npm brings
+# TypeBox in its own tree; a Pi shipped as one binary does not, and then every worker ends with "validator unavailable".
+check_validator_peer() {
+    local pkg="$AGENT_DIR/npm/node_modules/pi-subagents/package.json" pi_path
+    [[ -f "$pkg" ]] || return 0
+    pi_path="$(command -v pi 2>/dev/null || true)"
+    if node -e '
+const {createRequire}=require("node:module"),fs=require("node:fs"),path=require("node:path");
+const can=from=>{try{createRequire(from).resolve("typebox/compile");return true;}catch{return false;}};
+let ok=can(process.argv[1]),dir="";
+try{dir=path.dirname(fs.realpathSync(process.argv[2]));}catch{}
+for(let i=0;!ok&&dir&&i<8;i++){ok=can(path.join(dir,"package.json"));const up=path.dirname(dir);if(up===dir)break;dir=up;}
+process.exit(ok?0:1);' "$pkg" "$pi_path"; then return 0; fi
+    STATUS=1
+    printf '%s\n' 'pi-subagents cannot load its report validator: the package typebox is missing next to it and this Pi does not bring one.' \
+        'Every delivery worker would end with "Structured output invocation was rejected: validator unavailable".' \
+        "Install it once, then rerun this script: npm install --prefix \"$AGENT_DIR/npm\" typebox" >&2
+}
+
 STATUS=0
 install_package "$PI_SUBAGENTS_SPEC"
 install_package "$SPARK_SPEC"
 install_package "$FRONTEND_DESIGN_SPEC"
 install_package "$OLLAMA_CLOUD_SPEC"
 link_resources
+[[ "$CHECK" == 1 ]] || check_validator_peer
 if [[ "$CHECK" == 1 ]]; then
     printf '%s\n' 'Check only; nothing was installed, linked or verified.'
 elif [[ "$SKIP_VERIFY" == 1 ]]; then
