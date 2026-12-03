@@ -31,7 +31,7 @@ bash setup.sh --check   # inspect only
 bash setup.sh
 ```
 
-Bootstrap installs the pinned `pi-subagents@0.86.0`, SPARK, frontend-design and Ollama Cloud packages if missing. It then checks that pi-subagents can load `typebox`, the optional peer its report validator needs: a Pi installed as a single binary does not bring one, and without it every worker ends with `validator unavailable`. The script never calls npm; it prints the one command to run. The optional design/provider packages are not required by the delivery pipeline. For already installed dependencies, `bash install.sh` only creates no-clobber links into `PI_CODING_AGENT_DIR` or `~/.pi/agent`; `--check` makes no changes. After active workers settle, fully restart Pi. Installation does not publish anything.
+Bootstrap installs the pinned `pi-subagents@0.90.0`, SPARK, frontend-design and Ollama Cloud packages if missing. It then checks that pi-subagents can load `typebox`, the optional peer its report validator needs: a Pi installed as a single binary does not bring one, and without it every worker ends with `validator unavailable`. The script never calls npm; it prints the one command to run. The optional design/provider packages are not required by the delivery pipeline. For already installed dependencies, `bash install.sh` only creates no-clobber links into `PI_CODING_AGENT_DIR` or `~/.pi/agent`; `--check` makes no changes. After active workers settle, fully restart Pi. Installation does not publish anything.
 
 ## Use
 

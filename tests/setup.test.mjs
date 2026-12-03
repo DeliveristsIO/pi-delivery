@@ -8,7 +8,7 @@ import {join,dirname} from 'node:path';
 import {fileURLToPath} from 'node:url';
 const root=dirname(dirname(fileURLToPath(import.meta.url)));
 const resources=['skills/orchestrate-delivery','skills/security-review','skills/select-task-model','agents/delivery-coder.md','agents/delivery-reviewer.md','agents/delivery-security.md','agents/delivery-verifier.md','extensions/delivery'];
-const SUBAGENTS='npm:pi-subagents@0.86.0',SPARK='npm:@adityaaria/spark';
+const SUBAGENTS='npm:pi-subagents@0.90.0',SPARK='npm:@adityaaria/spark';
 const FRONTEND='npm:@sentiolabs/pi-frontend-design',OLLAMA='npm:pi-ollama-cloud';
 const SPECS=[SUBAGENTS,SPARK,FRONTEND,OLLAMA];
 
@@ -112,7 +112,7 @@ test('arguments are explicit and nothing but pi is called',t=>{
 // pi-subagents validates every worker report with TypeBox, an optional peer it does not install itself.
 const peer=(f,withTypebox)=>{
  const mods=join(f.agent,'npm','node_modules');mkdirSync(join(mods,'pi-subagents'),{recursive:true});
- writeFileSync(join(mods,'pi-subagents','package.json'),'{"name":"pi-subagents","version":"0.86.0"}');
+ writeFileSync(join(mods,'pi-subagents','package.json'),'{"name":"pi-subagents","version":"0.90.0"}');
  if(withTypebox){mkdirSync(join(mods,'typebox'),{recursive:true});
   writeFileSync(join(mods,'typebox','package.json'),'{"name":"typebox","version":"1.0.0","exports":{"./compile":"./compile.mjs"}}');writeFileSync(join(mods,'typebox','compile.mjs'),'export const Compile=()=>{};');}
 };
