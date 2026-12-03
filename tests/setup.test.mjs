@@ -126,8 +126,38 @@ test('a pi-subagents install that cannot load TypeBox fails the bootstrap and na
  for(const p of resources)assert.equal(readlinkSync(join(f.agent,p)),join(f.project,p),'links are still made');
 });
 
-test('TypeBox next to pi-subagents passes; no pi-subagents directory and --check skip the peer check',t=>{
+test('TypeBox next to pi-subagents passes; no pi-subagents directory skips the peer check',t=>{
  const f=fixture(t);peer(f,true);const r=f.run(['--skip-verify']);ok(r);assert.doesNotMatch(r.stderr,/typebox/);
  const g=fixture(t);const plain=g.run(['--skip-verify']);ok(plain);assert.doesNotMatch(plain.stderr,/typebox/);
- const h=fixture(t);peer(h,false);const check=h.run(['--check']);ok(check);assert.doesNotMatch(check.stderr+check.stdout,/validator unavailable/);
+ const h=fixture(t);peer(h,true);const check=h.run(['--check']);ok(check);assert.doesNotMatch(check.stdout+check.stderr,/typebox/);
+});
+
+test('--check reports a missing TypeBox peer read-only, with the actual worker error and the fix',t=>{
+ const f=fixture(t);peer(f,false);const r=f.run(['--check']);ok(r);
+ assert.match(r.stdout,/Would need: npm install --prefix .*\.pi\/agent\/npm.* typebox/);
+ assert.match(r.stdout,/Cannot load typebox\/compile/);
+ assert.equal(existsSync(f.log),false,'--check must not call pi');assert.equal(existsSync(f.unexpected),false,'--check must not run npm');
+ assert.equal(existsSync(join(f.agent,'skills')),false,'--check must not link');
+});
+
+test('the TypeBox fix is pinned to the version this Pi was built with',t=>{
+ const f=fixture(t);peer(f,false);writeFileSync(join(f.home,'package.json'),'{"name":"@earendil-works/pi-coding-agent","dependencies":{"typebox":"1.3.27"}}');
+ const r=f.run(['--skip-verify']);assert.equal(r.status,1);
+ assert.match(r.stderr,/npm install --prefix .* typebox@1\.3\.27/);
+});
+
+test('a pinned package installed at another version is reported, not claimed as installed',t=>{
+ const f=fixture(t);mkdirSync(f.agent,{recursive:true});
+ writeFileSync(join(f.agent,'settings.json'),JSON.stringify({packages:['npm:pi-subagents@0.80.0',SPARK,FRONTEND,OLLAMA]}));
+ const mods=join(f.agent,'npm','node_modules');mkdirSync(join(mods,'pi-subagents'),{recursive:true});
+ writeFileSync(join(mods,'pi-subagents','package.json'),'{"name":"pi-subagents","version":"0.80.0"}');
+ for(const args of [['--check'],['--skip-verify']]) {
+  const r=f.run(args);
+  assert.doesNotMatch(r.stdout,/Already installed: npm:pi-subagents/,args.join(' '));
+  assert.match(r.stdout+r.stderr,/pi-subagents.*0\.80\.0.*pinned.*0\.90\.0/is);
+  assert.match(r.stdout+r.stderr,/pi remove npm:pi-subagents@0\.80\.0.*pi install npm:pi-subagents@0\.90\.0/s);
+ }
+ assert.equal(installs(f.calls()).length,0,'a version mismatch is never changed automatically');
+ const g=fixture(t);mkdirSync(g.agent,{recursive:true});writeFileSync(join(g.agent,'settings.json'),JSON.stringify({packages:[SUBAGENTS]}));
+ const same=g.run(['--check']);ok(same);assert.match(same.stdout,/Already installed: npm:pi-subagents@0\.90\.0/);
 });

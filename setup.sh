@@ -20,7 +20,8 @@ while [[ $# -gt 0 ]]; do
                 'and Ollama Cloud), then links this checkout' \
                 '(skills, agent profiles and the delivery extension) through install.sh.' \
                 'Packages install before linking, so a link conflict never blocks installation.' \
-                '--check prints planned actions only: no installs, no links, no verification.' \
+                '--check prints planned actions only: no installs, no links, no loading check;' \
+                'it still reports a pinned-version mismatch and a missing TypeBox peer read-only.' \
                 '--skip-verify skips the disposable Pi loading check.' \
                 'Nothing is ever replaced; a conflicting path must be removed or moved by hand and' \
                 'this script rerun. Requires pi, Node.js, Bash and GNU coreutils.'
@@ -35,10 +36,25 @@ if [[ "$CHECK" == 0 ]]; then
     command -v pi >/dev/null 2>&1 || fail 'Install pi first (for example: mise use --global pi@latest), then rerun this script.'
 fi
 
+# Version pinned by a spec such as npm:pi-subagents@0.90.0 (empty for unpinned and scoped-without-version specs).
+spec_version() { local name="${1#npm:}"; name="${name#@}"; [[ "$name" == *@* ]] && printf '%s' "${name##*@}"; return 0; }
+spec_name() { local name="${1#npm:}" version; version="$(spec_version "$1")"; printf '%s' "${name%@"$version"}"; }
+
+# The version actually installed: the settings entry pi records, else the package.json in the agent npm tree.
+installed_version() {
+    local name="$1"
+    node -e '
+const fs=require("node:fs"),path=require("node:path"),[dir,name]=process.argv.slice(1);
+let settings={};try{settings=JSON.parse(fs.readFileSync(path.join(dir,"settings.json"),"utf8"));}catch{}
+const entry=(settings.packages||[]).map(p=>typeof p==="string"?p:p?.source).find(p=>typeof p==="string"&&p.startsWith(`npm:${name}@`));
+if(entry){process.stdout.write(entry.slice(`npm:${name}@`.length));process.exit(0);}
+try{process.stdout.write(String(JSON.parse(fs.readFileSync(path.join(dir,"npm","node_modules",name,"package.json"),"utf8")).version||""));}catch{}' "$AGENT_DIR" "$name" 2>/dev/null || true
+}
+
 package_installed() {
     local spec="$1" name base
     name="${spec#npm:}"
-    if [[ -f "$AGENT_DIR/settings.json" ]] && grep -qF -- "$spec" "$AGENT_DIR/settings.json"; then return 0; fi
+    if [[ -f "$AGENT_DIR/settings.json" ]] && grep -qF -- "\"$spec\"" "$AGENT_DIR/settings.json"; then return 0; fi
     # Strip the version from the package basename only: '@adityaaria/spark' has a leading '@'.
     base="${name##*/}"; base="${base%%@*}"
     [[ -n "$base" ]] || return 1
@@ -50,7 +66,17 @@ package_installed() {
 }
 
 install_package() {
-    local spec="$1"
+    local spec="$1" pinned name installed
+    pinned="$(spec_version "$spec")"
+    if [[ -n "$pinned" ]]; then
+        name="$(spec_name "$spec")"; installed="$(installed_version "$name")"
+        # A different installed version is reported, never replaced: workers may be running on it.
+        if [[ -n "$installed" && "$installed" != "$pinned" ]]; then
+            printf '%s\n' "Version mismatch: $name $installed is installed, but this release is pinned to $pinned." \
+                "To align it after active workers settle: pi remove npm:$name@$installed && pi install npm:$name@$pinned, then fully restart Pi." >&2
+            return 0
+        fi
+    fi
     if package_installed "$spec"; then printf 'Already installed: %s\n' "$spec"; return 0; fi
     if [[ "$CHECK" == 1 ]]; then printf 'Would install: %s\n' "$spec"; return 0; fi
     printf 'Installing: %s\n' "$spec"
@@ -80,22 +106,37 @@ link_resources() {
 }
 
 # pi-subagents validates every worker report with TypeBox, an optional peer it does not install. A Pi installed through npm brings
-# TypeBox in its own tree; a Pi shipped as one binary does not, and then every worker ends with "validator unavailable".
+# TypeBox in its own tree; a Pi shipped as one binary does not, and then every worker fails structured output.
+# Read-only: also runs under --check, where it reports the fix instead of failing.
 check_validator_peer() {
-    local pkg="$AGENT_DIR/npm/node_modules/pi-subagents/package.json" pi_path
+    local pkg="$AGENT_DIR/npm/node_modules/pi-subagents/package.json" pi_path result version fix
     [[ -f "$pkg" ]] || return 0
     pi_path="$(command -v pi 2>/dev/null || true)"
-    if node -e '
+    # Prints "ok", or the TypeBox version this Pi was built with (empty when unknown).
+    result="$(node -e '
 const {createRequire}=require("node:module"),fs=require("node:fs"),path=require("node:path");
 const can=from=>{try{createRequire(from).resolve("typebox/compile");return true;}catch{return false;}};
-let ok=can(process.argv[1]),dir="";
+let ok=can(process.argv[1]),dir="",version="";
 try{dir=path.dirname(fs.realpathSync(process.argv[2]));}catch{}
-for(let i=0;!ok&&dir&&i<8;i++){ok=can(path.join(dir,"package.json"));const up=path.dirname(dir);if(up===dir)break;dir=up;}
-process.exit(ok?0:1);' "$pkg" "$pi_path"; then return 0; fi
+for(let i=0;!ok&&dir&&i<8;i++){
+  const pkg=path.join(dir,"package.json");ok=can(pkg);
+  if(!version)try{const j=JSON.parse(fs.readFileSync(pkg,"utf8"));version=j.dependencies?.typebox||j.devDependencies?.typebox||"";}catch{}
+  const up=path.dirname(dir);if(up===dir)break;dir=up;}
+process.stdout.write(ok?"ok":String(version).replace(/^[\^~=]/,""));' "$pkg" "$pi_path" 2>/dev/null || true)"
+    [[ "$result" == ok ]] && return 0
+    version="$result"
+    [[ "$version" =~ ^[0-9][0-9A-Za-z.+-]*$ ]] || version=""
+    fix="npm install --prefix \"$AGENT_DIR/npm\" typebox${version:+@$version}"
+    if [[ "$CHECK" == 1 ]]; then
+        printf '%s\n' 'pi-subagents cannot load its report validator (typebox is missing; this Pi does not bring one).' \
+            'Workers would fail with "Cannot load typebox/compile for structured output validation" (validator unavailable).' \
+            "Would need: $fix, then fully restart Pi."
+        return 0
+    fi
     STATUS=1
     printf '%s\n' 'pi-subagents cannot load its report validator: the package typebox is missing next to it and this Pi does not bring one.' \
-        'Every delivery worker would end with "Structured output invocation was rejected: validator unavailable".' \
-        "Install it once, then rerun this script: npm install --prefix \"$AGENT_DIR/npm\" typebox" >&2
+        'Every delivery worker would fail with "Cannot load typebox/compile for structured output validation" (validator unavailable).' \
+        "Install it once, then rerun this script: $fix" >&2
 }
 
 STATUS=0
@@ -104,7 +145,7 @@ install_package "$SPARK_SPEC"
 install_package "$FRONTEND_DESIGN_SPEC"
 install_package "$OLLAMA_CLOUD_SPEC"
 link_resources
-[[ "$CHECK" == 1 ]] || check_validator_peer
+check_validator_peer
 if [[ "$CHECK" == 1 ]]; then
     printf '%s\n' 'Check only; nothing was installed, linked or verified.'
 elif [[ "$SKIP_VERIFY" == 1 ]]; then
