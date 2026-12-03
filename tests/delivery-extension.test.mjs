@@ -328,6 +328,23 @@ test('confirmed route changes and setup reselect the planning model immediately 
  assert.deepEqual(savedRoutes.quality,'test/planning');
  assert.deepEqual(h.modelSets,Array(3).fill({provider:'test',id:'planning'}));
 });
+test('delivery argument completion offers subcommands and existing profile names without saving or launching',async()=>{
+ const routes={planning:'test/planning',coder:'test/coder',quality:'test/quality',security:'test/security'};
+ const h=harness({overrides:{loadConfig:()=>({version:1,routes,repos:['/workspace'],profiles:{alpha:routes,beta:{...routes,coder:'test/security'},broken:{planning:'test/planning'}}})}});
+ await h.start();const saved=h.saved.length;
+ const values=prefix=>(h.commands.delivery.getArgumentCompletions(prefix) || []).map(item=>item.value);
+ assert.deepEqual(values(''),['on','off','status','approve','stop','resume','setup','profile']);
+ assert.deepEqual(values('pr'),['profile']);
+ assert.deepEqual(values('profile '),['profile list','profile save','profile delete','profile alpha','profile beta']);
+ assert.deepEqual(values('profile b'),['profile beta']);
+ const [active]=h.commands.delivery.getArgumentCompletions('profile al');
+ assert.equal(active.value,'profile alpha');assert.match(active.description,/active profile/i);
+ assert.equal(h.commands.delivery.getArgumentCompletions('profile alpha '),null);
+ assert.equal(h.commands.delivery.getArgumentCompletions('on '),null);
+ assert.equal(h.commands.delivery.getArgumentCompletions('nonsense'),null);
+ assert.equal(h.saved.length,saved);assert.deepEqual(h.modelSets,[]);
+ assert.deepEqual(h.calls.filter(c=>c.method==='spawn'),[]);
+});
 test('malformed worker report blocks rather than implying approval',async()=>{
  const h=harness({reports:[{status:'approved',summary:'ok',findings:['unresolved']}]});await h.start();await h.commands.delivery.handler('on',h.ctx);await h.invoke('delivery_plan',plan());await h.input('Approved');await h.invoke('delivery_execute');assert.match((await h.wait()).reason,/report/i);
 });

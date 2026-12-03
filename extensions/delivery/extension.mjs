@@ -684,7 +684,25 @@ export function registerDelivery(pi,schemas=SCHEMAS,overrides={}) {
     }]
   ])pi.registerTool({name:`delivery_${name}`,label:`Delivery ${name}`,description,parameters:schemas[name] || schemas.empty || SCHEMAS.empty,async execute(_id,args,_signal,_update,context){ctx=context;validate(SCHEMAS[name] || SCHEMAS.empty,args);const response=await fn(args,_signal);return name==='plan'?launchIfAutonomous(response,execute):name==='recovery_plan'?launchIfAutonomous(response,recoveryExecute):response;}});
 
-  pi.registerCommand('delivery',{description:'Thin SPARK coordination: on, off, status, approve, stop, resume, setup, profile',async handler(args,context){
+  // Slash-command argument completion: Pi replaces the whole argument text with the chosen value.
+  // Completion only fills the prompt; it never saves configuration or launches anything.
+  const SUBCOMMANDS=[['on','Enable delivery for this session; select the configured planning route.'],['off','Explicit settled unmanaged handoff; retained ownership must settle first.'],['status','Inspect run state, reports and real check receipts.'],['approve','Approve the displayed unchanged proposal.'],['stop','Request cancellation of the exact retained worker; not closure.'],['resume','Observe/reconcile only the exact retained native worker.'],['setup','Pick exact provider/model routes interactively; optionally save a profile.'],['profile','Switch, list, save or delete named route profiles.']];
+  const PROFILE_ACTIONS=[['list','List profiles and mark the active one.'],['save','Save the current routes as a profile: profile save <name>.'],['delete','Delete a named profile: profile delete <name>.']];
+  function argumentCompletions(prefix) {
+    const text=String(prefix ?? '').replace(/^\s+/,'');
+    const items=pairs=>pairs.filter(([value])=>value.startsWith(text)).map(([value,description])=>({value,label:value,description}));
+    const profile=prefix=>{
+      const names=(()=>{try{return profileNames(config());}catch{return [];}})();
+      const active=names.length?(()=>{try{return activeProfile(config());}catch{return null;}})():null;
+      return items([...PROFILE_ACTIONS.map(([value,description])=>[`profile ${value}`,description]),
+        ...names.map(name=>[`profile ${name}`,name===active?'Active profile.':`Send approved context to this profile's exact provider/models.`])]);
+    };
+    const target=/^profile\s+(\S*)$/.exec(text);
+    if(target){const found=profile(target[1]);return found.length?found:null;}
+    if(/\s/.test(text.trim()))return null;
+    const found=items(SUBCOMMANDS);return found.length?found:null;
+  }
+  pi.registerCommand('delivery',{description:'Thin SPARK coordination: on, off, status, approve, stop, resume, setup, profile',getArgumentCompletions:argumentCompletions,async handler(args,context){
     ctx=context;const action=args.trim() || 'status';
     if(action==='on')return enable();
     if(action==='status'){display(legacy?'Unsupported legacy journal preserved. Inspect native workers before starting a new session.':evidenceText());return;}
