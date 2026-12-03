@@ -381,6 +381,40 @@ test('session switch resets proposal/approval instead of leaking another session
  const other={...h.ctx,sessionManager:{getBranch:()=>[],getSessionId:()=> 'other'}};
  assert.equal(typeof h.handlers.session_switch,'function');await h.handlers.session_switch({},other);await assert.rejects(h.invoke('delivery_execute'),/OFF|approval/);
 });
+const profileHarness=(opts={})=>{
+ const routes={planning:'test/planning',coder:'test/coder',quality:'test/quality',security:'test/security'};
+ const store={config:{version:1,routes,repos:['/workspace'],profiles:{alpha:routes,beta:{...routes,coder:'test/security'}}}};
+ const h=harness({...opts,overrides:{loadConfig:()=>structuredClone(store.config),configPath:()=>'isolated-delivery.json',saveConfig:(_p,c)=>{store.config=structuredClone(c);}}});
+ return Object.assign(h,{store});
+};
+test('profile list stays read-only and available while a worker runs; switching names the blocker and the way out',async()=>{
+ const h=profileHarness({live:true});await h.start();await h.commands.delivery.handler('on',h.ctx);await h.invoke('delivery_plan',plan());await h.input('Approved');await h.invoke('delivery_execute');
+ try {
+ const before=JSON.stringify(h.store.config),messages=h.messages.length;
+ await h.commands.delivery.handler('profile list',h.ctx);
+ assert.equal(JSON.stringify(h.store.config),before);assert.match(h.messages.slice(messages).map(m=>m.content).join('\n'),/alpha.*beta/s);
+ await assert.rejects(h.commands.delivery.handler('profile beta',h.ctx),/worker.*\/delivery stop/is);
+ await assert.rejects(h.commands.delivery.handler('setup',h.ctx),/worker.*\/delivery stop/is);
+ await assert.rejects(h.invoke('delivery_configure',{routes:{coder:'test/security'}}),/worker.*\/delivery stop/is);
+ assert.equal(JSON.stringify(h.store.config),before);
+ } finally {await h.handlers.session_shutdown({},h.ctx);}
+});
+test('settled blocked run (e.g. provider 429) allows switching profile without stop and without launching',async()=>{
+ const finding={status:'changes_requested',summary:'Bug',findings:['high: a:1 fix bug']};
+ const h=profileHarness({reports:[approved,finding,approved,finding,approved,finding]});await h.start();await h.commands.delivery.handler('on',h.ctx);await h.invoke('delivery_plan',plan());await h.input('Approved');await h.invoke('delivery_execute');
+ const s=await h.wait();assert.equal(s.stage,'blocked');assert.equal(s.active,null);
+ const spawns=h.calls.filter(c=>c.method==='spawn').length;
+ await h.commands.delivery.handler('profile beta',h.ctx);
+ assert.equal(h.store.config.routes.coder,'test/security');
+ assert.equal(h.state().stage,'blocked');assert.equal(h.calls.filter(c=>c.method==='spawn').length,spawns);
+ await h.invoke('delivery_configure',{routes:{coder:'test/coder'}});assert.equal(h.store.config.routes.coder,'test/coder');
+});
+test('resume on a stopped run explains there is nothing to resume and how to continue',async()=>{
+ const finding={status:'changes_requested',summary:'Bug',findings:['high: a:1 fix bug']};
+ const h=harness({reports:[approved,finding,approved,finding,approved,finding]});await h.start();await h.commands.delivery.handler('on',h.ctx);await h.invoke('delivery_plan',plan());await h.input('Approved');await h.invoke('delivery_execute');await h.wait();
+ await h.commands.delivery.handler('stop',h.ctx);assert.equal(h.state().stage,'stopped');
+ await assert.rejects(h.commands.delivery.handler('resume',h.ctx),/stopped.*nothing to resume.*delivery_plan/is);
+});
 test('setup cannot change routes while an approved worker is starting or running',async()=>{
  const h=harness({live:true});await h.start();await h.commands.delivery.handler('on',h.ctx);await h.invoke('delivery_plan',plan());await h.input('Approved');await h.invoke('delivery_execute');await assert.rejects(h.commands.delivery.handler('setup',h.ctx),/ownership|running|live|proposal/);await h.handlers.session_shutdown({},h.ctx);
 });

@@ -87,6 +87,16 @@ export function registerDelivery(pi,schemas=SCHEMAS,overrides={}) {
     return `Current Delivery run: ${JSON.stringify({run:state.run,stage:state.stage,task:task?state.task+1:null,taskTitle:task?.title,worker:state.active?.id ?? null,pendingCheck:state.pendingCheck ?? null,reason:clip(state.reason,400)})}. The persisted Delivery journal and current source are authoritative. Continue supervising this run; verify worker closure and evidence before any replacement or correction. Do not select a new issue or duplicate this task.`;
   };
   const leaderGuidance=()=>`${leaderHandoff()} `;
+  // Route changes (profile switch, setup, configure) are safe whenever no native
+  // worker, launch or host check is owned. A settled blocked run keeps its stage;
+  // a later continuation proposal binds the new routes. Returns null when allowed.
+  const routeChangeBlocker=()=>legacy?'Unsupported legacy journal preserved; inspect/stop its native workers and start a new session before changing routes.'
+    :state.active?`Native worker ${state.active.id ?? '(unknown launch identity)'} is still owned by this run. Run /delivery stop, then /delivery resume to observe closure, before changing routes.`
+    :preparing || job?'Delivery is launching or monitoring a native worker. Run /delivery stop, then /delivery resume to observe closure, before changing routes.'
+    :state.pendingCheck?`Host check closure is pending: ${clip(state.pendingCheck,200)}. Settle it (or /delivery stop) before changing routes.`
+    :['planning','complete','stopped','blocked'].includes(state.stage)?null
+    :`Run is at stage ${state.stage}; a displayed proposal or run is bound to the current routes. Run /delivery stop first, then change routes.`;
+  const assertRoutesChangeable=()=>{const reason=routeChangeBlocker();if(reason)throw new Error(reason);};
   const unknownLaunchDiagnostic=()=>`Unknown worker identity${state.active?.launchRequestId?` for request ${state.active.launchRequestId}`:''}; native launch correlation and closure evidence required. No replacement, lock release, off or retry authorized without proof. Only delivery_plan may inspect a pinned native prelaunch rejection before proposing remaining work; otherwise it refuses. Repeating stop/resume cannot establish evidence.`;
   function evidenceText() {
     const rounds=new Map();
@@ -617,7 +627,7 @@ export function registerDelivery(pi,schemas=SCHEMAS,overrides={}) {
       return result(evidenceText(),structuredClone(state));
     }
     if(['checks','final-checks'].includes(state.stage) && !state.active && state.pendingCheck)throw new Error(`Host check closure is pending: ${clip(state.pendingCheck,300)}. Its process evidence is unknown after the restart; do not replay it or replan. Inspect what that command did (partial output, side effects), then settle it before resuming.`);
-    if(!state.active?.id)throw new Error(state.active?unknownLaunchDiagnostic():state.checkpoint && !state.pendingCheck && ['evidence_unavailable','review_report_invalid'].includes(state.failure?.reason)?'No retained worker to resume. Call delivery_recovery_plan for separately approved bounded recovery.':'Resume only monitors a known native worker. No known worker: inspect unknown launches/checks; do not repeat resume. For a settled run, user-requested continuation can use delivery_plan with remaining work and revised acceptance, followed by fresh approval; no automatic retry.');
+    if(!state.active?.id)throw new Error(state.active?unknownLaunchDiagnostic():state.stage==='stopped' && !state.pendingCheck?'Run is stopped; nothing to resume (a stopped run stays stopped, no worker is owned). To continue the remaining work, ask for continuation: the coordinator inspects current source/partial changes and calls delivery_plan with the remaining work; it launches under the current routes after approval.':state.checkpoint && !state.pendingCheck && ['evidence_unavailable','review_report_invalid'].includes(state.failure?.reason)?'No retained worker to resume. Call delivery_recovery_plan for separately approved bounded recovery.':'Resume only monitors a known native worker. No known worker: inspect unknown launches/checks; do not repeat resume. For a settled run, user-requested continuation can use delivery_plan with remaining work and revised acceptance, followed by fresh approval; no automatic retry.');
     try {
       const active=bindActiveNativeSession(false);
       if(!state.stopping)(active.stage==='coder'?assertCoderChanges:assertUnchanged)(state.snapshot,d.snapshot(root));
@@ -677,7 +687,7 @@ export function registerDelivery(pi,schemas=SCHEMAS,overrides={}) {
     ['configure','Inspect exact configured routes, or confirm explicitly chosen changes. Legacy settings are retained.',async args=>{
       guard();const current=config();
       if(!args.routes)return result(JSON.stringify({routes:current.routes,available:available().map(modelLabel),...configurationReport(current)},null,2));
-      idle();if(state.stage!=='planning' && state.stage!=='complete' && state.stage!=='stopped')throw new Error('Finish or stop the current proposal/run before changing routes.');
+      assertRoutesChangeable();idle();
       validateRoutes({...current.routes,...args.routes},available().map(id),Object.keys(args.routes));
       if(!ctx.hasUI || !await ctx.ui.confirm('Delivery model routes',`Send approved context to these exact provider/models?\n${JSON.stringify(args.routes)}`))throw new Error('Route changes require native confirmation.');
       d.saveConfig(d.configPath(),{...current,routes:{...current.routes,...args.routes}});await applyPlanningRoute({...current.routes,...args.routes});return result('Routes saved; other legacy settings retained but not executed.');
@@ -708,7 +718,7 @@ export function registerDelivery(pi,schemas=SCHEMAS,overrides={}) {
     if(action==='status'){display(legacy?'Unsupported legacy journal preserved. Inspect native workers before starting a new session.':evidenceText());return;}
     if(action==='off'){if(legacy)throw new Error('Unsupported legacy journal preserved; off cannot discard its ownership.');if(state.active && !state.active.id)throw new Error(unknownLaunchDiagnostic());if(preparing || job || state.active || state.pendingCheck || state.stage==='starting')throw new Error('Stop and reconcile native work before turning delivery off.');releaseForHandoff();state.recoveryInvalidated=Boolean(state.run);state.recoveryProposal=null;state.enabled=false;approval=false;save();if(toolsBefore)pi.setActiveTools(toolsBefore);return;}
     if(action==='setup') {
-      if(legacy || preparing || job || state.active || state.pendingCheck || !['planning','complete','stopped'].includes(state.stage))throw new Error('Inspect retained native ownership/proposal before setup');
+      assertRoutesChangeable();
       if(!ctx.hasUI)throw new Error('Setup requires interactive/RPC UI. Configure exact routes interactively.');
       const current=config(),routes={...current.routes},models=available();
       for(const role of ROLES){const selected=await ctx.ui.select(`${role}: ${ROLE_HELP[role]}`,models.map(modelLabel));if(!selected)return;routes[role]=id(models[models.map(modelLabel).indexOf(selected)]);}
@@ -720,12 +730,14 @@ export function registerDelivery(pi,schemas=SCHEMAS,overrides={}) {
       }return;
     }
     if(action==='profile' || action.startsWith('profile ')) {
-      if(legacy || preparing || job || state.active || state.pendingCheck || !['planning','complete','stopped'].includes(state.stage))throw new Error('Inspect retained native ownership/proposal before switching profiles');
       const current=config(),words=action.split(/\s+/).slice(1),names=profileNames(current);
       const [sub,arg]=words;
-      if(sub==='list' || (!words.length && !ctx.hasUI)){display(`Profiles: ${names.map(n=>n===activeProfile(current)?`${n} (active)`:n).join(', ')||'none'}\nActive routes: ${JSON.stringify(current.routes)}\nUse /delivery profile <name> | save <name> | delete <name>`);return;}
+      // Listing is read-only: available even while a worker runs.
+      if(sub==='list' || (!words.length && !ctx.hasUI)){display(`Profiles: ${names.map(n=>n===activeProfile(current)?`${n} (active)`:n).join(', ')||'none'}\nActive routes: ${JSON.stringify(current.routes)}\nUse /delivery profile <name> | save <name> | delete <name>${routeChangeBlocker()?`\nSwitching is unavailable now: ${routeChangeBlocker()}`:''}`);return;}
       if(sub==='save'){d.saveConfig(d.configPath(),saveProfile(current,arg,current.routes));display(`Profile "${arg}" saved from current routes.`);return;}
       if(sub==='delete'){d.saveConfig(d.configPath(),deleteProfile(current,arg));display(`Profile "${arg}" deleted.`);return;}
+      // save/delete only edit the profile book; switching changes active routes.
+      assertRoutesChangeable();
       let name=sub;
       if(!name){
         const labels=names.map(n=>`${n}${n===activeProfile(current)?' (active)':''}: ${Object.entries(profileRoutes(current,n)).map(([role,route])=>`${role}=${route}`).join(' ')}`);

@@ -39,7 +39,7 @@ Switch providers in one step with named profiles: complete sets of exact `planni
 
 - `/delivery profile` (interactive) picks a profile; `/delivery profile <name>` switches directly; `/delivery profile list|save <name>|delete <name>` manage them. `/delivery setup` offers to save the chosen routes as a profile.
 - `/delivery` argument completion lists the subcommands, and `/delivery profile` lists `list`, `save`, `delete` plus existing profile names with the active one marked. Completion only fills the prompt from `delivery.json`; it saves nothing and launches nothing.
-- A switch validates every route against the installed catalog, asks for native provider consent, rewrites only `routes`, and reselects the planning model if delivery is on. Allowed only outside a pending plan or unresolved run.
+- A switch validates every route against the installed catalog, asks for native provider consent, rewrites only `routes`, and reselects the planning model if delivery is on. Route changes (profile switch, `/delivery setup`, `delivery_configure`) are allowed in `planning`, `complete`, `stopped` and a settled `blocked` run (e.g. a provider 429) with no owned worker, launch or pending host check; otherwise the error names the blocker and the way out (`/delivery stop`, then `/delivery resume`). A blocked run keeps its stage: bounded recovery still requires its original routes, while a continuation proposal binds the new ones. `profile list`, `save` and `delete` never change active routes and work at any time.
 - A profile is an explicit user choice, not a fallback: no automatic selection, escalation or substitution. `delivery_configure` lists profile names under `active.profiles` and the matching `active.activeProfile`.
 
 ## Read-only issue research
