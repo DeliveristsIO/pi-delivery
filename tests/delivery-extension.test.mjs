@@ -20,7 +20,7 @@ function harness({initialTools=['read','bash','write','subagent'],entries=[],rep
  }};
  const pi={events,on:(k,f)=>handlers[k]=f,registerTool:t=>tools[t.name]=t,registerCommand:(k,c)=>commands[k]=c,appendEntry:(customType,data)=>{saved.push({type:'custom',customType,data:structuredClone(data)});onSave(data);},sendMessage:m=>messages.push(m),getActiveTools:()=>activeTools.length?[...activeTools]:initialTools,setActiveTools:tools=>{activeTools.splice(0,activeTools.length,...tools);},setModel:async(model)=>{modelSets.push(model);return true;}};
  const ctx={cwd:'/workspace',hasUI:true,ui:{setStatus(){},notify(){},confirm:async()=>true,select:async()=>null},sessionManager:{getBranch:()=>saved,getSessionId:()=>sessionId,getSessionFile:()=>sessionFile},modelRegistry:{getAvailable:()=>models}};
- const deps={child:false,readNativeStatus:nativeStatus,loadConfig:()=>({version:1,routes:Object.fromEntries(models.map(m=>[m.id,`test/${m.id}`])),repos:['/workspace']}),repoRoot:()=>'/workspace',snapshot:()=>structuredClone(snapshot),acquireLock:(root,owner)=>onLock('acquire',root,owner),releaseLock:(root,owner)=>{onLock('release',root,owner);if(releaseError)throw new Error("Lock ownership changed");},readOutcome:outcome || (()=>live?null:reports.shift()||approved),workingTreeEvidence:()=> 'dirty diff',validateCommands:()=>{},autoContinue:false,autoApprove:false,autoCommit:false,commitPaths:()=>{throw new Error("unexpected commit");},verifyCommand:async(_r,command)=>({command,code:typeof checkCode==='function'?checkCode(command):checkCode,signal:null,terminated:false,processClosed:true,output:'actual output'}),rpc,pollMs:1};
+ const deps={child:false,loadTemplates:()=>({templates:[],errors:[],notes:[]}),readNativeStatus:nativeStatus,loadConfig:()=>({version:1,routes:Object.fromEntries(models.map(m=>[m.id,`test/${m.id}`])),repos:['/workspace']}),repoRoot:()=>'/workspace',snapshot:()=>structuredClone(snapshot),acquireLock:(root,owner)=>onLock('acquire',root,owner),releaseLock:(root,owner)=>{onLock('release',root,owner);if(releaseError)throw new Error("Lock ownership changed");},readOutcome:outcome || (()=>live?null:reports.shift()||approved),workingTreeEvidence:()=> 'dirty diff',validateCommands:()=>{},autoContinue:false,autoApprove:false,autoCommit:false,commitPaths:()=>{throw new Error("unexpected commit");},verifyCommand:async(_r,command)=>({command,code:typeof checkCode==='function'?checkCode(command):checkCode,signal:null,terminated:false,processClosed:true,output:'actual output'}),rpc,pollMs:1};
  if(realLocksRoot){ctx.cwd=realLocksRoot;deps.repoRoot=()=>realLocksRoot;deps.acquireLock=acquireLock;deps.releaseLock=releaseLock;}
  registerDelivery(pi,undefined,{...deps,...overrides});
  const invoke=(name,args={})=>tools[name].execute('call',args,undefined,undefined,ctx);
@@ -335,7 +335,7 @@ test('delivery argument completion offers subcommands and existing profile names
  const values=prefix=>(h.commands.delivery.getArgumentCompletions(prefix) || []).map(item=>item.value);
  assert.deepEqual(values(''),['on','off','status','approve','stop','resume','setup','profile']);
  assert.deepEqual(values('pr'),['profile']);
- assert.deepEqual(values('profile '),['profile list','profile save','profile delete','profile assisted','profile manual','profile keep','profile alpha','profile beta']);
+ assert.deepEqual(values('profile '),['profile list','profile save','profile delete','profile suggest','profile assisted','profile manual','profile keep','profile alpha','profile beta']);
  assert.deepEqual(values('profile b'),['profile beta']);
  const [active]=h.commands.delivery.getArgumentCompletions('profile al');
  assert.equal(active.value,'profile alpha');assert.match(active.description,/active profile/i);
@@ -1046,7 +1046,7 @@ const selectionHarness=({selection={mode:'assisted',riskProfiles:selMap},approva
  if(selection===null)delete store.config.profileSelection;
  const dialogs=[];
  const h=harness({...opts,overrides:{autoApprove,loadConfig:()=>structuredClone(store.config),configPath:()=>'isolated-delivery.json',saveConfig:(_p,c)=>{store.config=structuredClone(c);},...opts.overrides}});
- const selects=[];h.ctx.hasUI=hasUI;h.ctx.ui.confirm=async(title,body)=>{dialogs.push({title,body});return confirm;};
+ const selects=[];h.ctx.hasUI=hasUI;h.ctx.ui.confirm=async(title,body)=>{dialogs.push({title,body});return Array.isArray(confirm)?(confirm.length?confirm.shift():false):confirm;};
  h.ctx.ui.select=async(title,options)=>{selects.push({title,options});const want=script.shift();return want===undefined?null:options.find(o=>o.startsWith(want))??null;};
  return Object.assign(h,{store,dialogs,selects,script,setConfirm:value=>{confirm=value;},say:()=>h.messages.map(m=>String(m.content)).join('\n---\n'),spawns:()=>h.calls.filter(c=>c.method==='spawn').length});
 };
@@ -1267,4 +1267,74 @@ test('assisted dialog: autonomous approval launches only after the user has chos
 test('assisted dialog: a session without UI never opens a dialog',async()=>{
  const h=selectionHarness({hasUI:false});await h.start();await h.commands.delivery.handler('on',h.ctx);
  await assert.rejects(h.invoke('delivery_plan',risky('high')),/Recommended profile/);assert.equal(h.selects.length,0);
+});
+
+// ---- Suggested profile templates in setup ----
+const tplRoutes=(over={})=>({...selBase,...over});
+const tplSet=(...templates)=>({templates,errors:[],notes:[]});
+const T={
+ lite:{name:'lite',description:'Small changes.',routes:tplRoutes({coder:'test/planning'}),riskLevels:['low']},
+ base:{name:'base',description:'Standard.',routes:tplRoutes(),riskLevels:['medium']},
+ top:{name:'top',description:'Strongest.',routes:tplRoutes({planning:'test/security'}),riskLevels:['high']},
+ ghost:{name:'ghost',description:'Needs another provider.',routes:tplRoutes({coder:'other/x'})}
+};
+const templateHarness=({templates=[T.lite,T.base,T.top,T.ghost],profiles={},...opts}={})=>selectionHarness({selection:null,profiles,...opts,overrides:{loadTemplates:()=>tplSet(...templates),...opts.overrides}});
+const setup=async h=>{await begin(h);await h.commands.delivery.handler('setup',h.ctx);};
+
+test('profile suggest is read-only, works without UI and states what is not detected',async()=>{
+ const h=templateHarness({hasUI:false});await begin(h);const before=JSON.stringify(h.store.config);
+ await h.commands.delivery.handler('profile suggest',h.ctx);
+ const said=h.say();
+ assert.match(said,/not a ranking/);assert.match(said,/Usable providers: test \(4 models\)/);assert.match(said,/Offered \(3\)/);assert.match(said,/lite - Small changes\./);
+ assert.match(said,/ghost: provider not logged in: other/);assert.match(said,/Subscription plan and remaining limits are not detected\./);
+ assert.doesNotMatch(said,/optimal|best/i);
+ assert.equal(JSON.stringify(h.store.config),before);assert.equal(h.dialogs.length,0);assert.equal(h.selects.length,0);
+});
+test('delivery_configure inspection reports offered and unavailable templates without writing',async()=>{
+ const h=templateHarness();await begin(h);const before=JSON.stringify(h.store.config);
+ const report=JSON.parse(textOf(await h.invoke('delivery_configure')));
+ assert.deepEqual(report.profileTemplates.offered.map(t=>t.name),['lite','base','top']);
+ assert.deepEqual(report.profileTemplates.unavailable,[{name:'ghost',description:'Needs another provider.',reasons:['provider not logged in: other']}]);
+ assert.deepEqual(report.profileTemplates.usableProviders,[{provider:'test',models:4}]);
+ assert.equal(JSON.stringify(h.store.config),before);
+});
+test('suggested setup saves only confirmed profiles, keeps routes and leaves assisted selection off when declined',async()=>{
+ const h=templateHarness({script:['Suggested profiles','Save all','Keep current routes'],confirm:[true,false]});await setup(h);
+ assert.deepEqual(Object.keys(h.store.config.profiles),['lite','base','top']);
+ assert.deepEqual(h.store.config.profiles.top,T.top.routes);assert.deepEqual(h.store.config.routes,selBase);
+ assert.deepEqual(h.dialogs.map(d=>d.title),['Delivery provider consent','Assisted profile selection']);
+ assert.match(h.dialogs[0].body,/providers when a profile is used: test/);assert.equal(h.store.config.profileSelection,undefined);
+ assert.deepEqual(h.selects.map(s=>s.title),['Delivery setup','Save which suggested profiles?','Activate a profile now?']);
+});
+test('suggested setup can enable assisted selection with the proposed mapping after its own confirmation',async()=>{
+ const h=templateHarness({script:['Suggested profiles','Save all','Keep current routes'],confirm:[true,true]});await setup(h);
+ assert.deepEqual(h.store.config.profileSelection,{mode:'assisted',riskProfiles:{low:'lite',medium:'base',high:'top'}});
+ assert.match(h.dialogs[1].body,/low→lite, medium→base, high→top/);assert.deepEqual(h.store.config.routes,selBase);
+});
+test('suggested setup never overwrites an existing profile and can save a single one',async()=>{
+ const existing={base:{...selBase,coder:'test/security'}};
+ let h=templateHarness({profiles:existing,script:['Suggested profiles','Save all','Keep current routes'],confirm:[true,false]});await setup(h);
+ assert.deepEqual(h.store.config.profiles.base,existing.base);assert.deepEqual(Object.keys(h.store.config.profiles),['base','lite','top']);
+ assert.match(h.say(),/Already exist and will not be overwritten: base/);
+ h=templateHarness({script:['Suggested profiles','Only top','Keep current routes'],confirm:[true,false]});await setup(h);
+ assert.deepEqual(Object.keys(h.store.config.profiles),['top']);
+});
+test('suggested setup changes nothing when cancelled or when consent is declined',async()=>{
+ let h=templateHarness({script:['Suggested profiles','Cancel']});await setup(h);
+ assert.deepEqual(h.store.config.profiles,{});assert.equal(h.dialogs.length,0);
+ h=templateHarness({script:['Suggested profiles','Save all','Keep current routes'],confirm:false});await setup(h);
+ assert.deepEqual(h.store.config.profiles,{});assert.deepEqual(h.store.config.routes,selBase);assert.equal(h.dialogs.length,1);assert.equal(h.selects.length,2);
+ h=templateHarness({script:[]});await setup(h);assert.deepEqual(h.store.config.profiles,{});assert.equal(h.selects.length,1);
+});
+test('suggested setup activates a profile only through the unchanged consent dialog',async()=>{
+ const h=templateHarness({script:['Suggested profiles','Save all','top'],confirm:[true,true,false]});await setup(h);
+ assert.deepEqual(h.selects[2].options,['Keep current routes','lite','base (active)','top']);
+ assert.deepEqual(h.dialogs.map(d=>d.title),['Delivery provider consent','Delivery provider consent','Assisted profile selection']);
+ assert.match(h.dialogs[1].body,/Switch to profile "top"/);assert.equal(h.store.config.routes.planning,'test/security');
+ const declined=templateHarness({script:['Suggested profiles','Save all','top'],confirm:[true,false,false]});await setup(declined);
+ assert.deepEqual(declined.store.config.routes,selBase);assert.match(declined.say(),/Profile not activated/);
+});
+test('suggested setup with no fully available template saves nothing and says so',async()=>{
+ const h=templateHarness({templates:[T.ghost],script:['Suggested profiles']});await setup(h);
+ assert.deepEqual(h.store.config.profiles,{});assert.match(h.say(),/No template is fully available/);assert.equal(h.selects.length,1);assert.equal(h.dialogs.length,0);
 });

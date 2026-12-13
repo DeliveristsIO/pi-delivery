@@ -62,7 +62,7 @@ export function profileNames(config) {
   return profiles && typeof profiles==='object' && !Array.isArray(profiles) ? Object.keys(profiles).filter(name=>PROFILE_NAME.test(name) && PROFILE_ROLES.every(role=>typeof profiles[name]?.[role]==='string' && profiles[name][role])) : [];
 }
 // Words the /delivery profile command interprets itself; new profiles cannot take them.
-export const RESERVED_PROFILE_NAMES=['assisted','manual','keep','list','save','delete'];
+export const RESERVED_PROFILE_NAMES=['assisted','manual','keep','list','save','delete','suggest'];
 export function checkProfileName(name) {
   if(typeof name!=='string' || !PROFILE_NAME.test(name) || name==='__proto__')throw new Error('Profile name must be 1-40 characters: letters, digits, dot, underscore or dash.');
   if(RESERVED_PROFILE_NAMES.includes(name))throw new Error(`Profile name "${name}" is reserved for /delivery profile subcommands (${RESERVED_PROFILE_NAMES.join(', ')}).`);

@@ -1,4 +1,5 @@
-import {join} from 'node:path';
+import {join,dirname} from 'node:path';
+import {loadTemplates,usableProviders,matchTemplates,proposeRiskProfiles} from './templates.mjs';
 import * as evidence from './evidence.mjs';
 import {assertRecovery,closedReviewerOutputFailure} from './recovery.mjs';
 import {proveNativePrelaunch} from './prelaunch.mjs';
@@ -700,6 +701,64 @@ export function registerDelivery(pi,schemas=SCHEMAS,overrides={}) {
     d.saveConfig(d.configPath(),{...current,routes:{...current.routes,...routes}});await applyPlanningRoute(routes);display(`Switched to profile "${name}".`);
     return pending;
   }
+  // Suggested profile templates: availability-filtered author suggestions. No credentials are read and
+  // nothing is ranked; saving and activating each need their own native confirmation.
+  const loadTemplateSet=()=>{
+    try {return d.loadTemplates?d.loadTemplates():loadTemplates({userPath:join(dirname(d.configPath()),'delivery-templates.json')});}
+    catch(error){return {templates:[],errors:[String(error.message)],notes:[]};}
+  };
+  function templateReport() {
+    const set=loadTemplateSet(),models=available();
+    return {set,match:matchTemplates(set.templates,models.map(id)),providers:usableProviders(models)};
+  }
+  function templateText({set,match,providers}) {
+    const lines=['Suggested profiles (file order, suggested by the template author; not a ranking).',
+      `Usable providers: ${providers.map(p=>`${p.provider} (${p.models} models)`).join(', ')||'none'}.`];
+    lines.push(match.offered.length?`Offered (${match.offered.length}):`:'Offered: none.');
+    for(const t of match.offered)lines.push(`  ${t.name} - ${t.description} ${Object.entries(t.routes).map(([role,route])=>`${role}=${route}`).join(' ')} | providers: ${routeProviders(t.routes).join(', ')}`);
+    if(match.unavailable.length){lines.push(`Not offered (${match.unavailable.length}):`);for(const t of match.unavailable)lines.push(`  ${t.name}: ${t.reasons.join('; ')}`);}
+    for(const note of set.notes)lines.push(note);
+    for(const error of set.errors)lines.push(`Template file problem (skipped): ${clip(error,300)}`);
+    lines.push('Subscription plan and remaining limits are not detected.');
+    return lines.join('\n');
+  }
+  async function suggestedSetup() {
+    const report=templateReport();display(templateText(report));
+    const {offered}=report.match;
+    if(!offered.length){display('No template is fully available in this session, so nothing can be saved. Use manual setup, or add templates to delivery-templates.json.');return;}
+    let current=config();
+    const existing=new Set(Object.keys(current.profiles && typeof current.profiles==='object' && !Array.isArray(current.profiles)?current.profiles:{}));
+    const creatable=offered.filter(t=>!existing.has(t.name)),skipped=offered.filter(t=>existing.has(t.name));
+    if(skipped.length)display(`Already exist and will not be overwritten: ${skipped.map(t=>t.name).join(', ')}.`);
+    if(creatable.length){
+      const all=`Save all ${creatable.length} offered profiles`,cancel='Cancel',options=[all,...creatable.map(t=>`Only ${t.name}`),cancel];
+      const picked=await ctx.ui.select('Save which suggested profiles?',options);
+      if(!picked || picked===cancel)return;
+      const chosen=picked===all?creatable:creatable.filter(t=>`Only ${t.name}`===picked);
+      if(!chosen.length)return;
+      const providers=[...new Set(chosen.flatMap(t=>routeProviders(t.routes)))];
+      if(!await ctx.ui.confirm('Delivery provider consent',`Save these profiles? Approved context will be sent to these providers when a profile is used: ${providers.join(', ')}.\n${JSON.stringify(Object.fromEntries(chosen.map(t=>[t.name,t.routes])))}`))return;
+      let next=current;for(const t of chosen)next=saveProfile(next,t.name,t.routes);
+      d.saveConfig(d.configPath(),next);display(`Saved profiles: ${chosen.map(t=>t.name).join(', ')}. Active routes unchanged.`);
+    }
+    current=config();
+    const names=profileNames(current),active=names.length?activeProfile(current):null;
+    if(names.length){
+      const keep='Keep current routes',labels=names.map(name=>`${name}${name===active?' (active)':''}`);
+      const picked=await ctx.ui.select('Activate a profile now?',[keep,...labels]);
+      const name=picked && picked!==keep?names[labels.indexOf(picked)]:null;
+      if(name && name!==active){try{await switchProfile(config(),name);}catch(error){display(`Profile not activated: ${clip(error.message,300)}`);}}
+    }
+    const latest=config(),selection=latest.profileSelection,hasMapping=selection && typeof selection==='object' && !Array.isArray(selection) && selection.riskProfiles!==undefined;
+    if(!hasMapping){
+      const proposal=proposeRiskProfiles(offered),known=profileNames(latest);
+      if(proposal.complete && Object.values(proposal.mapping).every(name=>known.includes(name)) &&
+        await ctx.ui.confirm('Assisted profile selection',`Enable assisted profile selection with ${Object.entries(proposal.mapping).map(([level,name])=>`${level}→${name}`).join(', ')}? It only recommends a profile by plan risk; you still decide and consent each switch. Choose No to leave it off.`)) {
+        const next={...latest,profileSelection:{...(selection && typeof selection==='object' && !Array.isArray(selection)?selection:{}),mode:'assisted',riskProfiles:proposal.mapping}};
+        validateProfileSelection(next);d.saveConfig(d.configPath(),next);display('Assisted profile selection enabled.');
+      }
+    }
+  }
   // Native selection dialog: only the user can answer it. Switching still goes through the consent dialog;
   // cancelling or declining leaves the recommendation pending for the /delivery profile commands.
   async function decideInteractively(info,cfg) {
@@ -786,7 +845,7 @@ export function registerDelivery(pi,schemas=SCHEMAS,overrides={}) {
     ['stop','Request cancellation of the exact retained native worker. A request is not proven closure; resume observes closure.',stop],
     ['configure','Inspect exact configured routes, or confirm explicitly chosen changes. Legacy settings are retained.',async args=>{
       guard();const current=config();
-      if(!args.routes)return result(JSON.stringify({routes:current.routes,available:available().map(modelLabel),...configurationReport(current)},null,2));
+      if(!args.routes)return result(JSON.stringify({routes:current.routes,available:available().map(modelLabel),...configurationReport(current),profileTemplates:(()=>{const {set,match,providers}=templateReport();return {usableProviders:providers,offered:match.offered.map(({name,description,routes})=>({name,description,routes})),unavailable:match.unavailable,errors:set.errors,notes:set.notes};})()},null,2));
       assertRoutesChangeable();idle();
       validateRoutes({...current.routes,...args.routes},available().map(id),Object.keys(args.routes));
       if(!ctx.hasUI || !await ctx.ui.confirm('Delivery model routes',`Send approved context to these exact provider/models?\n${JSON.stringify(args.routes)}`))throw new Error('Route changes require native confirmation.');
@@ -802,7 +861,7 @@ export function registerDelivery(pi,schemas=SCHEMAS,overrides={}) {
     catch(error){return `\nProfile selection invalid: ${error.message}`;}
   };
   const SUBCOMMANDS=[['on','Enable delivery for this session; select the configured planning route.'],['off','Explicit settled unmanaged handoff; retained ownership must settle first.'],['status','Inspect run state, reports and real check receipts.'],['approve','Approve the displayed unchanged proposal.'],['stop','Request cancellation of the exact retained worker; not closure.'],['resume','Observe/reconcile only the exact retained native worker.'],['setup','Pick exact provider/model routes interactively; optionally save a profile.'],['profile','Switch, list, save or delete named route profiles.']];
-  const PROFILE_ACTIONS=[['list','List profiles and mark the active one.'],['save','Save the current routes as a profile: profile save <name>.'],['delete','Delete a named profile: profile delete <name>.'],['assisted','Enable assisted selection: recommend a profile by plan risk (opt-in).'],['manual','Disable assisted selection; discard a pending recommendation.'],['keep','Keep the active routes for the plan with a pending recommendation.']];
+  const PROFILE_ACTIONS=[['list','List profiles and mark the active one.'],['save','Save the current routes as a profile: profile save <name>.'],['delete','Delete a named profile: profile delete <name>.'],['suggest','Show suggested profile templates available in this session (read-only).'],['assisted','Enable assisted selection: recommend a profile by plan risk (opt-in).'],['manual','Disable assisted selection; discard a pending recommendation.'],['keep','Keep the active routes for the plan with a pending recommendation.']];
   function argumentCompletions(prefix) {
     const text=String(prefix ?? '').replace(/^\s+/,'');
     const items=pairs=>pairs.filter(([value])=>value.startsWith(text)).map(([value,description])=>({value,label:value,description}));
@@ -825,6 +884,9 @@ export function registerDelivery(pi,schemas=SCHEMAS,overrides={}) {
     if(action==='setup') {
       assertRoutesChangeable();
       if(!ctx.hasUI)throw new Error('Setup requires interactive/RPC UI. Configure exact routes interactively.');
+      const mode=await ctx.ui.select('Delivery setup',['Pick routes manually','Suggested profiles']);
+      if(!mode)return;
+      if(mode==='Suggested profiles'){await suggestedSetup();return;}
       const current=config(),routes={...current.routes},models=available();
       for(const role of ROLES){const selected=await ctx.ui.select(`${role}: ${ROLE_HELP[role]}`,models.map(modelLabel));if(!selected)return;routes[role]=id(models[models.map(modelLabel).indexOf(selected)]);}
       if(await ctx.ui.confirm('Delivery provider consent',`Approved context will be sent to these providers.\n${JSON.stringify(routes)}`)) {
@@ -839,6 +901,7 @@ export function registerDelivery(pi,schemas=SCHEMAS,overrides={}) {
       const [sub,arg]=words;
       // Listing is read-only: available even while a worker runs.
       if(sub==='list' || (!words.length && !ctx.hasUI)){display(`Profiles: ${names.map(n=>n===activeProfile(current)?`${n} (active)`:n).join(', ')||'none'}\nActive routes: ${JSON.stringify(current.routes)}\nUse /delivery profile <name> | save <name> | delete <name> | assisted | manual | keep${selectionLine(current)}${routeChangeBlocker()?`\nSwitching is unavailable now: ${routeChangeBlocker()}`:''}`);return;}
+      if(sub==='suggest'){display(templateText(templateReport()));return;}
       if(sub==='assisted'){
         const raw=current.profileSelection,next={...current,profileSelection:{...(raw && typeof raw==='object' && !Array.isArray(raw)?raw:{}),mode:'assisted'}};
         validateProfileSelection(next);d.saveConfig(d.configPath(),next);

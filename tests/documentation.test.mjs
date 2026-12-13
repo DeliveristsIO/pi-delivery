@@ -162,3 +162,17 @@ test('assisted profile selection is documented as an opt-in recommendation, neve
  assert.match(config,/native selection dialog \(switch to the recommended profile, stay on the active routes, choose another profile, decide later\)/);assert.match(config,/Only the user can answer either dialog/);
  assert.match(readme,/native selection dialog opens/);assert.match(skill,/native selection dialog that only the user can answer/);assert.match(security,/native selection dialog or a typed/);
 });
+
+test('suggested profile templates are documented as availability-filtered suggestions without credential access',()=>{
+ const read=file=>readFileSync(resolve(root,file),'utf8');
+ const config=read('docs/configuration.md'),readme=read('README.md'),security=read('SECURITY.md'),roadmap=read('docs/roadmap.md'),models=read('skills/select-task-model/SKILL.md');
+ assert.match(config,/## Suggested profile templates/);assert.match(config,/does not read `auth\.json`/);
+ assert.match(config,/Subscription plan and remaining limits are not detected\./);assert.match(config,/offered only if all four routes are in the catalog/);
+ assert.match(config,/Nothing is trimmed, rewritten or substituted/);assert.match(config,/never overwritten/);assert.match(config,/`delivery-templates\.json`/);
+ assert.match(readme,/Suggested profile templates/);assert.match(readme,/not a ranking/);assert.match(readme,/does not read credentials/);
+ assert.match(security,/never read credentials/);assert.match(security,/is not provider consent/);
+ assert.match(roadmap,/plan tier and limit detection are not provided/);assert.match(models,/suggestions, not rankings/);
+ for(const text of [config,readme,models])assert.doesNotMatch(text,/optimal (profile|template|configuration)s? for your|(?<!not |cannot |never |n't )detects? your (subscription|plan|limits)/i);
+ const pkg=JSON.parse(read('package.json'));assert.ok(pkg.files.includes('templates/profiles.json'));assert.ok(pkg.files.includes('extensions/delivery/templates.mjs'));
+});
+

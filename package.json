@@ -21,6 +21,8 @@
     "extensions/delivery/issues.mjs",
     "extensions/delivery/rpc.mjs",
     "extensions/delivery/setup.mjs",
+    "extensions/delivery/templates.mjs",
+    "templates/profiles.json",
     "agents/delivery-coder.md",
     "agents/delivery-reviewer.md",
     "agents/delivery-security.md",

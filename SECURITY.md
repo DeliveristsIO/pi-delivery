@@ -16,6 +16,8 @@ Delivery is a trusted-session coordinator, **not an OS sandbox**. Pi extensions 
 
 Assisted profile selection (opt-in) is advice. A recommendation is not a proposal, not approval and not provider consent: only the user, through the native selection dialog or a typed `/delivery profile` command, with the native consent dialog for any route change, records a decision, and plan approval cannot replace it. `riskReason` is untrusted model text shown to the user, never interpreted. Code enforces a minimum risk from existing sensitive-path detection; the leader can only raise it. Approved routes never change during a run and there is no fallback, substitution or escalation.
 
+Suggested profile templates read only the session model catalog and two template files; they never read credentials, `auth.json` or credential-resolving APIs. Template text is validated, bounded and shown with control characters rejected. Shipping or selecting a template is not provider consent: saving profiles and switching routes each use the native consent dialog, and unavailable templates are never trimmed or substituted.
+
 ## Remaining trust
 
 Approved commands and coder shell tools run with your account permissions. They can execute project scripts and access files/network; prompts prohibit Git writes and unrelated edits but cannot sandbox arbitrary shell. Approve only commands and repositories you trust. Built-in read tools may read beyond the workspace; avoid secrets in task context. Runtime artifacts, session records and provider requests may contain source and check output. Do not publish them.
