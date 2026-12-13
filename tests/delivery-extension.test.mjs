@@ -335,7 +335,7 @@ test('delivery argument completion offers subcommands and existing profile names
  const values=prefix=>(h.commands.delivery.getArgumentCompletions(prefix) || []).map(item=>item.value);
  assert.deepEqual(values(''),['on','off','status','approve','stop','resume','setup','profile']);
  assert.deepEqual(values('pr'),['profile']);
- assert.deepEqual(values('profile '),['profile list','profile save','profile delete','profile alpha','profile beta']);
+ assert.deepEqual(values('profile '),['profile list','profile save','profile delete','profile assisted','profile manual','profile keep','profile alpha','profile beta']);
  assert.deepEqual(values('profile b'),['profile beta']);
  const [active]=h.commands.delivery.getArgumentCompletions('profile al');
  assert.equal(active.value,'profile alpha');assert.match(active.description,/active profile/i);
@@ -1035,4 +1035,236 @@ test('configure inspection returns effective settings and inert paths without ch
  assert.equal(report.active.routes.spec,undefined);assert.equal(report.routes.spec,'test/old');
  assert.ok(report.inactiveSettings.some(s=>s.path==='timeouts.reviewer'));
  assert.equal(h.calls.filter(c=>c.method==='spawn').length,0);
+});
+
+// ---- Assisted profile selection ----
+const selBase={planning:'test/planning',coder:'test/coder',quality:'test/quality',security:'test/security'};
+const selProfiles={daily:selBase,premium:{...selBase,planning:'test/security'},economy:{...selBase,coder:'test/planning'}};
+const selMap={low:'economy',medium:'daily',high:'premium'};
+const selectionHarness=({selection={mode:'assisted',riskProfiles:selMap},approval='manual',hasUI=true,confirm=true,autoApprove=false,profiles=selProfiles,routes=selBase,script=[],...opts}={})=>{
+ const store={config:{version:1,approval,routes:{...routes},repos:['/workspace'],profiles:structuredClone(profiles),profileSelection:structuredClone(selection)}};
+ if(selection===null)delete store.config.profileSelection;
+ const dialogs=[];
+ const h=harness({...opts,overrides:{autoApprove,loadConfig:()=>structuredClone(store.config),configPath:()=>'isolated-delivery.json',saveConfig:(_p,c)=>{store.config=structuredClone(c);},...opts.overrides}});
+ const selects=[];h.ctx.hasUI=hasUI;h.ctx.ui.confirm=async(title,body)=>{dialogs.push({title,body});return confirm;};
+ h.ctx.ui.select=async(title,options)=>{selects.push({title,options});const want=script.shift();return want===undefined?null:options.find(o=>o.startsWith(want))??null;};
+ return Object.assign(h,{store,dialogs,selects,script,setConfirm:value=>{confirm=value;},say:()=>h.messages.map(m=>String(m.content)).join('\n---\n'),spawns:()=>h.calls.filter(c=>c.method==='spawn').length});
+};
+const risky=(risk,extra={})=>({...plan(),risk,riskReason:`Because ${risk}`,...extra});
+const begin=async h=>{await h.start();await h.commands.delivery.handler('on',h.ctx);};
+
+for(const [label,options] of [['manual approval',{}],['autonomous approval',{approval:null,autoApprove:true}]])test(`assisted: a differing recommendation creates no proposal, run, lock or launch (${label})`,async()=>{
+ const locks=[];const h=selectionHarness({...options,overrides:{...options.autoApprove?{autoApprove:true}:{},acquireLock:(...args)=>{locks.push(args);}}});await begin(h);
+ const response=await h.invoke('delivery_plan',risky('high'));
+ assert.match(textOf(response),/no proposal was created/i);
+ const said=h.say();
+ assert.match(said,/declined|Recommended profile "premium"/);assert.match(said,/Risk: declared high, effective high/);assert.match(said,/Providers that would receive task context: test/);
+ assert.match(said,/\/delivery profile keep/);
+ assert.equal(h.state()?.run,undefined);assert.equal(locks.length,0);assert.equal(h.spawns(),0);assert.deepEqual(h.store.config.routes,selBase);
+ await h.input('Approved');await assert.rejects(h.invoke('delivery_execute'),/recommendation is pending/i);
+ await assert.rejects(h.commands.delivery.handler('approve',h.ctx),/recommendation is pending/i);
+ await h.input('Approved');await assert.rejects(h.invoke('delivery_execute'),/recommendation is pending/i);
+ assert.equal(h.spawns(),0);assert.equal(locks.length,0);
+});
+test('assisted: a sensitive path forces high and the display names the raising signal',async()=>{
+ const h=selectionHarness();await begin(h);
+ const sensitive=risky('low',{tasks:[{...plan().tasks[0],files:['src/auth/session.js']}]});
+ await h.invoke('delivery_plan',sensitive);
+ assert.match(h.say(),/declared low, effective high \(raised by code: sensitive path hint: src\/auth\/session\.js\)/);
+ assert.match(h.say(),/Recommended profile "premium"/);
+});
+test('assisted: recommended profile already active proceeds to the normal proposal with the selection block',async()=>{
+ const h=selectionHarness();await begin(h);
+ await h.invoke('delivery_plan',risky('medium'));
+ const proposal=h.say();assert.match(proposal,/"profileSelection"/);assert.match(proposal,/Reply Approved/);
+ const block=h.state().profileSelection;
+ assert.deepEqual({...block,providers:undefined},{mode:'assisted',declaredRisk:'medium',effectiveRisk:'medium',floorReason:null,riskReason:'Because medium',recommendedProfile:'daily',plannedWith:'test/planning',decision:'recommended profile already active',boundProfile:'daily',providers:undefined});
+ assert.deepEqual(block.providers,['test']);assert.equal(h.state().stage,'awaiting-approval');
+ await h.input('Approved');await h.invoke('delivery_execute');assert.equal((await h.wait()).stage,'complete');
+});
+test('assisted: missing risk fields and invalid configuration fail closed without a proposal',async()=>{
+ let h=selectionHarness();await begin(h);
+ await assert.rejects(h.invoke('delivery_plan',plan()),/plan\.risk/);
+ await assert.rejects(h.invoke('delivery_plan',{...plan(),risk:'low'}),/plan\.riskReason/);
+ assert.equal(h.state()?.run,undefined);
+ for(const [selection,pattern] of [[{mode:'assisted'},/riskProfiles/],[{mode:'assisted',riskProfiles:{...selMap,high:'ghost'}},/"ghost"/],[{mode:'assisted',riskProfiles:{low:'economy',medium:'daily'}},/riskProfiles\.high/]]) {
+  h=selectionHarness({selection});await begin(h);
+  await assert.rejects(h.invoke('delivery_plan',risky('high')),pattern);
+  assert.equal(h.state()?.run,undefined);assert.equal(h.spawns(),0);assert.deepEqual(h.store.config.routes,selBase);
+ }
+ h=selectionHarness({profiles:{...selProfiles,premium:{planning:'test/planning'}}});await begin(h);
+ await assert.rejects(h.invoke('delivery_plan',risky('high')),/premium/);
+ h=selectionHarness({profiles:{...selProfiles,premium:{...selBase,quality:'test/unavailable'}}});await begin(h);
+ await h.invoke('delivery_plan',risky('high'));
+ await assert.rejects(h.commands.delivery.handler('profile premium',h.ctx),/Missing\/unavailable exact model route/);
+ assert.deepEqual(h.store.config.routes,selBase);
+});
+test('assisted: accepting the recommendation runs the unchanged consent dialog, switches routes and displays the proposal',async()=>{
+ const h=selectionHarness();await begin(h);
+ await h.invoke('delivery_plan',risky('high'));
+ await h.commands.delivery.handler('profile premium',h.ctx);
+ assert.equal(h.dialogs.length,1);assert.equal(h.dialogs[0].title,'Delivery provider consent');assert.match(h.dialogs[0].body,/exact provider\/models/);
+ assert.equal(h.store.config.routes.planning,'test/security');
+ const block=h.state().profileSelection;
+ assert.equal(block.decision,'user switched to recommended');assert.equal(block.boundProfile,'premium');assert.equal(block.plannedWith,'test/planning');assert.equal(block.effectiveRisk,'high');
+ assert.equal(h.state().stage,'awaiting-approval');assert.equal(h.spawns(),0);
+ await assert.rejects(h.commands.delivery.handler('profile keep',h.ctx),/No pending/);
+ await h.input('Approved');await h.invoke('delivery_execute');assert.equal((await h.wait()).stage,'complete');
+});
+test('assisted: choosing another profile is recorded as such; a declined dialog changes nothing',async()=>{
+ const h=selectionHarness();await begin(h);
+ await h.invoke('delivery_plan',risky('high'));
+ h.setConfirm(false);
+ await assert.rejects(h.commands.delivery.handler('profile economy',h.ctx),/native confirmation/);
+ assert.deepEqual(h.store.config.routes,selBase);assert.equal(h.state()?.run,undefined);assert.equal(h.dialogs.length,1);
+ h.setConfirm(true);await h.commands.delivery.handler('profile economy',h.ctx);
+ assert.equal(h.store.config.routes.coder,'test/planning');
+ assert.equal(h.state().profileSelection.decision,'user switched to economy');assert.equal(h.state().profileSelection.recommendedProfile,'premium');
+});
+test('assisted: keep records the decision without a dialog or route change',async()=>{
+ const h=selectionHarness();await begin(h);
+ await assert.rejects(h.commands.delivery.handler('profile keep',h.ctx),/No pending/);
+ await h.invoke('delivery_plan',risky('high'));
+ await h.commands.delivery.handler('profile keep',h.ctx);
+ assert.equal(h.dialogs.length,0);assert.deepEqual(h.store.config.routes,selBase);
+ assert.equal(h.state().profileSelection.decision,'user kept active routes');assert.equal(h.state().profileSelection.boundProfile,'daily');
+ assert.equal(h.state().stage,'awaiting-approval');assert.equal(h.spawns(),0);
+});
+test('assisted: after an explicit decision autonomous approval launches the displayed proposal only',async()=>{
+ const h=selectionHarness({approval:null,autoApprove:true});await begin(h);
+ await h.invoke('delivery_plan',risky('high'));assert.equal(h.spawns(),0);
+ await h.commands.delivery.handler('profile keep',h.ctx);
+ assert.equal((await h.wait()).stage,'complete');assert.ok(h.spawns()>0);
+});
+test('assisted: a changed configuration or a reload discards the pending recommendation',async()=>{
+ let h=selectionHarness();await begin(h);
+ await h.invoke('delivery_plan',risky('high'));
+ h.store.config.routes={...selBase,coder:'test/planning'};
+ await assert.rejects(h.commands.delivery.handler('profile keep',h.ctx),/no longer matches|No pending/);
+ assert.match(h.say(),/discarded.*changed/i);assert.equal(h.state()?.run,undefined);
+ h=selectionHarness();await begin(h);
+ await h.invoke('delivery_plan',risky('high'));
+ await h.start();
+ await assert.rejects(h.commands.delivery.handler('profile keep',h.ctx),/No pending/);
+ assert.equal(h.state()?.run,undefined);
+});
+test('assisted: switching with a pending recommendation after the configuration changed switches but builds no proposal',async()=>{
+ const h=selectionHarness();await begin(h);
+ await h.invoke('delivery_plan',risky('high'));
+ h.store.config.profiles.extra=selBase;
+ await h.commands.delivery.handler('profile economy',h.ctx);
+ assert.equal(h.store.config.routes.coder,'test/planning');assert.equal(h.state()?.run,undefined);assert.match(h.say(),/discarded/i);
+});
+test('assisted: profile assisted validates every level before saving and manual discards a pending recommendation',async()=>{
+ const h=selectionHarness({selection:{mode:'manual',riskProfiles:{...selMap,high:'ghost'}}});await begin(h);
+ await assert.rejects(h.commands.delivery.handler('profile assisted',h.ctx),/ghost/);assert.equal(h.store.config.profileSelection.mode,'manual');
+ h.store.config.profileSelection.riskProfiles.high='premium';
+ await h.commands.delivery.handler('profile assisted',h.ctx);assert.equal(h.store.config.profileSelection.mode,'assisted');assert.deepEqual(h.store.config.routes,selBase);
+ await h.invoke('delivery_plan',risky('high'));
+ await h.commands.delivery.handler('profile manual',h.ctx);assert.equal(h.store.config.profileSelection.mode,'manual');
+ await assert.rejects(h.commands.delivery.handler('profile keep',h.ctx),/No pending/);
+ const bare=selectionHarness({selection:null});await begin(bare);
+ await assert.rejects(bare.commands.delivery.handler('profile assisted',bare.ctx),/riskProfiles/);
+ await bare.commands.delivery.handler('profile list',bare.ctx);assert.doesNotMatch(bare.say(),/Profile selection/);
+ await h.commands.delivery.handler('profile list',h.ctx);assert.match(h.say(),/Profile selection: manual/);
+});
+test('assisted: a session without UI gets a blocking diagnostic and launches nothing',async()=>{
+ const h=selectionHarness({hasUI:false,approval:null,autoApprove:true});await h.start();await h.commands.delivery.handler('on',h.ctx);
+ await assert.rejects(h.invoke('delivery_plan',risky('high')),/Recommended profile "premium".*no UI/s);
+ assert.equal(h.state()?.run,undefined);assert.equal(h.spawns(),0);
+ await h.invoke('delivery_plan',risky('medium'));assert.equal((await h.wait()).stage,'complete');
+});
+test('assisted: a final-check continuation keeps the approved routes and never re-triggers selection',async()=>{
+ let finals=0;const h=selectionHarness({approval:null,autoApprove:true,checkCode:command=>command==='final' && finals++===0?1:0,overrides:{autoContinue:true}});
+ await begin(h);await h.invoke('delivery_plan',risky('medium'));
+ const s=await settle(h,s=>s?.stage==='complete' && s.autoContinuations===1);
+ assert.match(s.plan.title,/final checks/);assert.equal(s.plan.tasks[0].sensitive,true);
+ assert.deepEqual(s.routes,selBase);assert.equal(s.profileSelection.decision,'recommended profile already active');assert.equal(s.profileSelection.effectiveRisk,'medium');
+ assert.doesNotMatch(h.say(),/no proposal was created/i);assert.deepEqual(h.store.config.routes,selBase);
+});
+test('assisted: a failed route blocks the run without substituting a model or changing routes',async()=>{
+ const h=selectionHarness({spawnError:true});await begin(h);
+ await h.invoke('delivery_plan',risky('medium'));await h.input('Approved');
+ await h.invoke('delivery_execute').catch(()=>{});
+ const s=await h.wait();assert.equal(s.stage,'blocked');assert.deepEqual(s.routes,selBase);assert.deepEqual(h.store.config.routes,selBase);
+});
+test('profile selection off: risk is informational only and nothing is gated',async()=>{
+ const h=selectionHarness({selection:null});await begin(h);
+ await h.invoke('delivery_plan',risky('high'));
+ assert.equal(h.state().stage,'awaiting-approval');assert.equal(h.state().profileSelection.mode,'manual');assert.equal(h.state().profileSelection.effectiveRisk,'high');
+ assert.equal(Object.hasOwn(h.state().profileSelection,'recommendedProfile'),false);
+ const plain=selectionHarness({selection:null});await begin(plain);await plain.invoke('delivery_plan',plan());
+ assert.equal(Object.hasOwn(plain.state(),'profileSelection'),false);
+ const manualMode=selectionHarness({selection:{mode:'manual',riskProfiles:selMap}});await begin(manualMode);await manualMode.invoke('delivery_plan',risky('high'));
+ assert.equal(manualMode.state().stage,'awaiting-approval');
+});
+test('assisted: a recommendation withdraws an unapproved earlier proposal so the profile switch is not blocked',async()=>{
+ const h=selectionHarness();await begin(h);
+ await h.invoke('delivery_plan',risky('medium'));assert.equal(h.state().stage,'awaiting-approval');
+ await h.invoke('delivery_plan',risky('high'));
+ assert.equal(h.state().stage,'planning');assert.equal(h.state().plan,null);assert.match(h.say(),/earlier displayed proposal.*withdrawn/i);
+ await h.input('Approved');await assert.rejects(h.invoke('delivery_execute'),/recommendation is pending/i);
+ await h.commands.delivery.handler('profile premium',h.ctx);
+ assert.equal(h.state().stage,'awaiting-approval');assert.equal(h.state().plan.risk,'high');assert.equal(h.state().profileSelection.boundProfile,'premium');assert.equal(h.spawns(),0);
+});
+test('assisted: a blocked run continuation discards a stale pending recommendation instead of being stalled by it',async()=>{
+ const finding={status:'changes_requested',summary:'Bug',findings:['high: a:1 fix bug']};
+ const h=selectionHarness({reports:[approved,finding,approved,finding,approved,finding,approved,approved]});await begin(h);
+ await h.invoke('delivery_plan',risky('medium'));await h.input('Approved');await h.invoke('delivery_execute');
+ const blocked=await h.wait();assert.equal(blocked.stage,'blocked');assert.match(blocked.reason,/Correction round limit/);
+ await h.invoke('delivery_plan',risky('high'));assert.equal(h.state().run,blocked.run);
+ await h.input('continue');
+ assert.equal(h.state().stage,'awaiting-approval');assert.notEqual(h.state().run,blocked.run);
+ assert.deepEqual(h.state().routes,selBase);assert.equal(h.state().profileSelection.effectiveRisk,'medium');
+ await assert.rejects(h.commands.delivery.handler('profile keep',h.ctx),/No pending/);
+ await h.input('Approved');await h.invoke('delivery_execute');assert.equal((await h.wait()).stage,'complete');
+});
+
+test('assisted dialog: accepting the recommendation needs no typing, only the selection and the consent dialog',async()=>{
+ const h=selectionHarness({script:['Switch to premium']});await begin(h);
+ const response=await h.invoke('delivery_plan',risky('high'));
+ assert.equal(h.selects.length,1);assert.match(h.selects[0].title,/Risk high.*"premium"/);
+ assert.deepEqual(h.selects[0].options,['Switch to premium','Stay on daily','Choose another profile…','Decide later']);
+ assert.equal(h.dialogs.length,1);assert.equal(h.dialogs[0].title,'Delivery provider consent');
+ assert.equal(h.store.config.routes.planning,'test/security');
+ assert.equal(h.state().stage,'awaiting-approval');assert.equal(h.state().profileSelection.decision,'user switched to recommended');assert.equal(h.state().profileSelection.boundProfile,'premium');
+ assert.equal(h.spawns(),0);assert.doesNotMatch(textOf(response),/Profile recommendation displayed/);
+ await h.input('Approved');await h.invoke('delivery_execute');assert.equal((await h.wait()).stage,'complete');
+});
+test('assisted dialog: staying needs no consent dialog and changes no routes',async()=>{
+ const h=selectionHarness({script:['Stay on daily']});await begin(h);
+ await h.invoke('delivery_plan',risky('high'));
+ assert.equal(h.dialogs.length,0);assert.deepEqual(h.store.config.routes,selBase);
+ assert.equal(h.state().profileSelection.decision,'user kept active routes');assert.equal(h.state().stage,'awaiting-approval');
+});
+test('assisted dialog: choosing another profile lists the others and still asks for consent',async()=>{
+ const h=selectionHarness({script:['Choose another','economy']});await begin(h);
+ await h.invoke('delivery_plan',risky('high'));
+ assert.equal(h.selects.length,2);assert.equal(h.selects[1].options.length,2);assert.ok(h.selects[1].options.every(o=>!o.startsWith('premium')));
+ assert.equal(h.dialogs.length,1);assert.equal(h.store.config.routes.coder,'test/planning');
+ assert.equal(h.state().profileSelection.decision,'user switched to economy');
+});
+test('assisted dialog: a declined consent, cancel or "decide later" leaves the recommendation pending for the commands',async()=>{
+ const h=selectionHarness({script:['Switch to premium'],confirm:false});await begin(h);
+ const response=await h.invoke('delivery_plan',risky('high'));
+ assert.deepEqual(h.store.config.routes,selBase);assert.equal(h.state()?.run,undefined);
+ assert.match(textOf(response),/Profile recommendation displayed/);assert.match(h.say(),/decision not recorded.*native confirmation/i);
+ await h.commands.delivery.handler('profile keep',h.ctx);assert.equal(h.state().profileSelection.decision,'user kept active routes');
+ for(const pick of ['Decide later',undefined]){
+  const later=selectionHarness({script:pick?[pick]:[]});await begin(later);
+  await later.invoke('delivery_plan',risky('high'));
+  assert.equal(later.state()?.run,undefined);assert.deepEqual(later.store.config.routes,selBase);
+  await later.commands.delivery.handler('profile keep',later.ctx);assert.equal(later.state().stage,'awaiting-approval');
+ }
+});
+test('assisted dialog: autonomous approval launches only after the user has chosen in the dialog',async()=>{
+ const h=selectionHarness({approval:null,autoApprove:true,script:['Stay on daily']});await begin(h);
+ const response=await h.invoke('delivery_plan',risky('high'));
+ assert.match(textOf(response),/Autonomous mode: launched/);assert.equal((await h.wait()).stage,'complete');
+ const undecided=selectionHarness({approval:null,autoApprove:true,script:['Decide later']});await begin(undecided);
+ await undecided.invoke('delivery_plan',risky('high'));assert.equal(undecided.spawns(),0);
+});
+test('assisted dialog: a session without UI never opens a dialog',async()=>{
+ const h=selectionHarness({hasUI:false});await h.start();await h.commands.delivery.handler('on',h.ctx);
+ await assert.rejects(h.invoke('delivery_plan',risky('high')),/Recommended profile/);assert.equal(h.selects.length,0);
 });

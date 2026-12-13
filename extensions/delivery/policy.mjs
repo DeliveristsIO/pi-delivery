@@ -13,8 +13,9 @@ export const BROWSER_SCHEMA = object({
 export const PLAN_SCHEMA = object({
   mode:{type:'string',enum:['implementation','review']}, title:string(200),
   tasks:list(object({title:string(200),instructions:string(16000),files:list(string(512),100,1),acceptance:list(string(2000),30,1),checks,sensitive:{type:'boolean'},browser:BROWSER_SCHEMA},['title','instructions','files','acceptance','checks']),12,1),
-  checks, security:{type:'boolean'}
-});
+  checks, security:{type:'boolean'},
+  risk:{type:'string',enum:['low','medium','high']}, riskReason:string(500)
+},['mode','title','tasks','checks','security']);
 export const REPORT_SCHEMA = object({status:{type:'string',enum:['approved','changes_requested','blocked']},summary:string(8000),findings:list(string(2000),50),blockedReason:{type:'string',enum:['evidence_unavailable']}},['status','summary','findings']);
 export const VERIFIER_REPORT_SCHEMA = object({...REPORT_SCHEMA.properties,task:{type:'integer',minimum:0,maximum:11},round:{type:'integer',minimum:0,maximum:2},source:string(64),phase:{type:'string',enum:['probe','verifier']},commands:list(object({command:string(2000),exitCode:{type:'integer',minimum:0,maximum:255}}),10),artifacts:list(object({path:string(128),sha256:string(64)}),10)},['status','summary','findings','task','round','source','phase','commands','artifacts']);
 // GitHub.com only: explicit owner/repo, no URLs, traversal, flags or control characters.
@@ -99,6 +100,26 @@ export function isApproval(text) {
     if(!APPROVAL_FILLER.includes(word))return false;
   }
   return core;
+}
+// Assisted profile selection: the leader declares a risk level; code enforces a floor from the
+// existing sensitivity detection. The declared level can raise the result, never lower the floor.
+export const RISK_LEVELS=['low','medium','high'];
+export function effectiveRisk(plan) {
+  const declared=RISK_LEVELS.includes(plan?.risk)?plan.risk:undefined;
+  let floorReason;
+  if(plan?.security===true)floorReason='plan marked security: true';
+  else {
+    const hinted=(plan?.tasks||[]).flatMap(task=>task.files||[]).find(file=>securitySensitive([file]));
+    if(hinted!==undefined)floorReason=`sensitive path hint: ${hinted}`;
+    else {
+      const task=(plan?.tasks||[]).find(task=>task.sensitive===true);
+      if(task)floorReason=`task marked sensitive: ${task.title}`;
+    }
+  }
+  const floor=floorReason?'high':'low';
+  const effective=RISK_LEVELS.indexOf(declared??'low')>=RISK_LEVELS.indexOf(floor)?(declared??floor):floor;
+  const raised=RISK_LEVELS.indexOf(effective)>RISK_LEVELS.indexOf(declared??'low') || (declared===undefined && effective==='high');
+  return {declared:declared??null,effective,floorReason:raised?floorReason:null};
 }
 export const securitySensitive=files=>/auth|bank|payment|secret|upload|dependenc|deploy|network|permission|package(-lock)?\.json|Gemfile|\.github/i.test(files.join('\n'));
 export const inScope=(path,files)=>files.some(file=>path===file || path.startsWith(file+'/'));

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {PLAN_SCHEMA,SCHEMAS,validate,validatePlan,validateReport,validateRoutes,isApproval,assertUnchanged,assertCoderChanges} from '../extensions/delivery/policy.mjs';
+import {PLAN_SCHEMA,SCHEMAS,validate,validatePlan,validateReport,validateRoutes,isApproval,assertUnchanged,assertCoderChanges,effectiveRisk} from '../extensions/delivery/policy.mjs';
 const task={title:'One',instructions:'Implement',files:['a'],acceptance:['Works'],checks:['node --test']};
 const plan=()=>({mode:'implementation',title:'Change',tasks:[structuredClone(task)],checks:['node --test'],security:false});
 test('schema/runtime agree and removed engine fields are rejected, not silently ignored',()=>{
@@ -52,4 +52,26 @@ test('opaque boundaries reject intersecting scopes and coder additions/removal/r
  assert.deepEqual(assertCoderChanges(before,{...before,outer:'new'}),['outer']);
  for(const after of [{...before,'vendor/nested':'opaque-directory:replacement'},{outer:'old','.git/index':'gitlink-revision'},{...before,added:'opaque-directory:new'},{...before,'vendor/nested/source':'new'}])assert.throws(()=>assertCoderChanges(before,after),/opaque.*run delivery in that repository/i);
  assert.throws(()=>assertCoderChanges(before,{...before,'.git/index':'new-revision'}),/Git metadata/);
+});
+
+test('plans accept optional risk and riskReason; invalid values are rejected',()=>{
+ assert.deepEqual(validatePlan({...plan(),risk:'medium',riskReason:'Standard change'}).risk,'medium');
+ assert.equal(validatePlan(plan()).risk,undefined);
+ assert.throws(()=>validatePlan({...plan(),risk:'critical',riskReason:'x'}),/risk/);
+ assert.throws(()=>validatePlan({...plan(),risk:'low',riskReason:''}),/riskReason/);
+ assert.throws(()=>validatePlan({...plan(),risk:'low',riskReason:'x'.repeat(501)}),/riskReason/);
+});
+test('effective risk is the declared level raised, never lowered, by the code floor',()=>{
+ const base=plan();
+ assert.deepEqual(effectiveRisk({...base,risk:'low'}),{declared:'low',effective:'low',floorReason:null});
+ assert.deepEqual(effectiveRisk({...base,risk:'medium'}),{declared:'medium',effective:'medium',floorReason:null});
+ assert.deepEqual(effectiveRisk(base),{declared:null,effective:'low',floorReason:null});
+ const security={...base,risk:'low',security:true};
+ assert.deepEqual(effectiveRisk(security),{declared:'low',effective:'high',floorReason:'plan marked security: true'});
+ const hinted={...base,risk:'medium',tasks:[{...task,files:['src/auth/session.js']}]};
+ assert.deepEqual(effectiveRisk(hinted),{declared:'medium',effective:'high',floorReason:'sensitive path hint: src/auth/session.js'});
+ const sensitive={...base,risk:'low',tasks:[{...task,sensitive:true}]};
+ assert.equal(effectiveRisk(sensitive).effective,'high');assert.match(effectiveRisk(sensitive).floorReason,/task marked sensitive: One/);
+ assert.deepEqual(effectiveRisk({...security,risk:'high'}),{declared:'high',effective:'high',floorReason:null});
+ assert.equal(effectiveRisk({...base,security:true}).effective,'high');
 });

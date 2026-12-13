@@ -1,3 +1,4 @@
+import {RISK_LEVELS} from './policy.mjs';
 export const ROLE_HELP = {
   planning: 'researches the repository, discusses designs and writes the plan; no implementation',
   coder: 'implements approved tasks and adds/runs tests; needs reliable coding and tool use',
@@ -31,7 +32,12 @@ export function configurationReport(config) {
   const inactiveSettings=[];
   const ignored=path=>inactiveSettings.push({path,reason:'Retained in configuration; not used by the coordinator.'});
   for(const role of Object.keys(config.routes || {}))if(!roles.includes(role))ignored(`routes.${role}`);
-  for(const key of Object.keys(config))if(!['version','routes','approval','commit','timeouts','profiles'].includes(key))ignored(key);
+  for(const key of Object.keys(config))if(!['version','routes','approval','commit','timeouts','profiles','profileSelection'].includes(key))ignored(key);
+  const selection=config.profileSelection;
+  if(selection && typeof selection==='object' && !Array.isArray(selection)){
+    for(const key of Object.keys(selection))if(!['mode','riskProfiles'].includes(key))ignored(`profileSelection.${key}`);
+    if(selection.riskProfiles && typeof selection.riskProfiles==='object' && !Array.isArray(selection.riskProfiles))for(const key of Object.keys(selection.riskProfiles))if(!RISK_LEVELS.includes(key))ignored(`profileSelection.riskProfiles.${key}`);
+  }
   for(const key of Object.keys(config.timeouts || {}))if(key!=='commandMs')ignored(`timeouts.${key}`);
   return {
     active:{
@@ -41,6 +47,7 @@ export function configurationReport(config) {
       approval:config.approval==='manual'?'manual':'autonomous',
       commit:config.commit!==false,
       timeouts:{commandMs:commandTimeout(config)},
+      ...(config.profileSelection!==undefined?{profileSelection:selectionReport(config)}:{}),
     },
     inactiveSettings,
   };
@@ -54,8 +61,11 @@ export function profileNames(config) {
   const profiles=config.profiles;
   return profiles && typeof profiles==='object' && !Array.isArray(profiles) ? Object.keys(profiles).filter(name=>PROFILE_NAME.test(name) && PROFILE_ROLES.every(role=>typeof profiles[name]?.[role]==='string' && profiles[name][role])) : [];
 }
+// Words the /delivery profile command interprets itself; new profiles cannot take them.
+export const RESERVED_PROFILE_NAMES=['assisted','manual','keep','list','save','delete'];
 export function checkProfileName(name) {
   if(typeof name!=='string' || !PROFILE_NAME.test(name) || name==='__proto__')throw new Error('Profile name must be 1-40 characters: letters, digits, dot, underscore or dash.');
+  if(RESERVED_PROFILE_NAMES.includes(name))throw new Error(`Profile name "${name}" is reserved for /delivery profile subcommands (${RESERVED_PROFILE_NAMES.join(', ')}).`);
   return name;
 }
 export function saveProfile(config,name,routes) {
@@ -83,4 +93,42 @@ export function profileRoutes(config,name) {
 // Name of the profile whose routes equal the current routes, if any.
 export function activeProfile(config) {
   return profileNames(config).find(name=>PROFILE_ROLES.every(role=>config.profiles[name][role]===config.routes?.[role]))||null;
+}
+
+// Assisted profile selection (opt-in). Only the exact string "assisted" enables it; the mapping holds
+// profile NAMES only. Invalid configuration fails closed: no fallback to the active routes or any other profile.
+const isPlain=value=>value && typeof value==='object' && !Array.isArray(value);
+export function profileSelection(config) {
+  const raw=config?.profileSelection;
+  if(!isPlain(raw) || raw.mode!=='assisted')return {mode:'manual',riskProfiles:isPlain(raw?.riskProfiles)?{...raw.riskProfiles}:undefined};
+  if(!isPlain(raw.riskProfiles))throw new Error('profileSelection.riskProfiles must map low, medium and high to profile names. Edit delivery.json or run /delivery profile manual.');
+  for(const level of RISK_LEVELS)if(typeof raw.riskProfiles[level]!=='string' || !raw.riskProfiles[level])throw new Error(`profileSelection.riskProfiles.${level} must be a profile name. Edit delivery.json or run /delivery profile manual.`);
+  return {mode:'assisted',riskProfiles:Object.fromEntries(RISK_LEVELS.map(level=>[level,raw.riskProfiles[level]]))};
+}
+function checkMappedProfile(config,level,name) {
+  if(!profileNames(config).includes(name))throw new Error(`profileSelection.riskProfiles.${level} names profile "${name}", which does not exist or is incomplete. Known: ${profileNames(config).join(', ')||'none'}. No profile was substituted.`);
+  return name;
+}
+// Used before enabling the mode: every level must map to an existing complete profile.
+export function validateProfileSelection(config) {
+  const selection=profileSelection(config);
+  if(selection.mode!=='assisted')throw new Error('profileSelection.mode is not "assisted".');
+  for(const level of RISK_LEVELS)checkMappedProfile(config,level,selection.riskProfiles[level]);
+  return selection;
+}
+export function recommendedProfile(config,level) {
+  const selection=profileSelection(config);
+  if(selection.mode!=='assisted')throw new Error('Assisted profile selection is not enabled.');
+  if(!RISK_LEVELS.includes(level))throw new Error(`Unknown risk level "${level}".`);
+  return checkMappedProfile(config,level,selection.riskProfiles[level]);
+}
+export function profileMatchesRoutes(config,name) {
+  return profileNames(config).includes(name) && PROFILE_ROLES.every(role=>config.profiles[name][role]===config.routes?.[role]);
+}
+export const routeProviders=routes=>[...new Set(Object.values(routes||{}).filter(route=>typeof route==='string').map(route=>route.split('/')[0]))];
+function selectionReport(config) {
+  const raw=config.profileSelection;
+  if(!isPlain(raw))return {mode:'manual',error:'profileSelection must be an object.'};
+  try {const selection=profileSelection(config);return {mode:selection.mode,...(selection.riskProfiles?{riskProfiles:selection.riskProfiles}:{})};}
+  catch(error){return {mode:'assisted',error:error.message};}
 }

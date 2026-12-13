@@ -50,3 +50,46 @@ test('legacy-shaped profiles are ignored and the active profile is detected',asy
  assert.deepEqual(profileNames(config),['good','other']);
  assert.equal(activeProfile(config),'good');
 });
+
+const selRoutes={planning:'a/p',coder:'a/c',quality:'a/q',security:'a/s'};
+const selConfig=(selection,profiles={economy:selRoutes,daily:selRoutes,premium:selRoutes})=>({version:1,routes:selRoutes,profiles,profileSelection:selection});
+test('profile selection is off unless the mode is exactly "assisted" and never required to be configured',async()=>{
+ const {profileSelection}=await import('../extensions/delivery/setup.mjs');
+ for(const mode of [undefined,'manual','Assisted',true,'auto'])assert.equal(profileSelection(selConfig({mode,riskProfiles:{low:'x'}})).mode,'manual');
+ assert.equal(profileSelection({version:1,routes:{}}).mode,'manual');
+ assert.equal(profileSelection(selConfig('assisted')).mode,'manual');
+});
+test('assisted mapping resolves levels to profile names and fails closed without fallback',async()=>{
+ const {profileSelection,recommendedProfile,validateProfileSelection}=await import('../extensions/delivery/setup.mjs');
+ const map={low:'economy',medium:'daily',high:'premium'};
+ const config=selConfig({mode:'assisted',riskProfiles:map});
+ assert.deepEqual(profileSelection(config).riskProfiles,map);
+ assert.equal(recommendedProfile(config,'low'),'economy');assert.equal(recommendedProfile(config,'high'),'premium');
+ assert.equal(validateProfileSelection(config).mode,'assisted');
+ assert.throws(()=>profileSelection(selConfig({mode:'assisted'})),/riskProfiles/);
+ assert.throws(()=>profileSelection(selConfig({mode:'assisted',riskProfiles:{low:'economy',medium:'daily'}})),/riskProfiles\.high/);
+ assert.throws(()=>profileSelection(selConfig({mode:'assisted',riskProfiles:{...map,medium:7}})),/riskProfiles\.medium/);
+ const missing=selConfig({mode:'assisted',riskProfiles:{...map,high:'ghost'}});
+ assert.throws(()=>recommendedProfile(missing,'high'),/"ghost".*high|high.*"ghost"/);
+ assert.equal(recommendedProfile(missing,'low'),'economy');
+ assert.throws(()=>validateProfileSelection(missing),/ghost/);
+ const incomplete=selConfig({mode:'assisted',riskProfiles:map},{economy:selRoutes,daily:selRoutes,premium:{planning:'a/p'}});
+ assert.throws(()=>recommendedProfile(incomplete,'high'),/premium/);
+ assert.throws(()=>recommendedProfile(config,'extreme'),/risk level/);
+});
+test('selection report exposes mode and mapping, lists unknown keys and stays absent without configuration',async()=>{
+ const {configurationReport}=await import('../extensions/delivery/setup.mjs');
+ const map={low:'economy',medium:'daily',high:'premium'};
+ const report=configurationReport(selConfig({mode:'assisted',riskProfiles:{...map,extreme:'x'},classifier:'p/m'}));
+ assert.deepEqual(report.active.profileSelection,{mode:'assisted',riskProfiles:{...map}});
+ assert.deepEqual(report.inactiveSettings.map(s=>s.path),['profileSelection.classifier','profileSelection.riskProfiles.extreme']);
+ const broken=configurationReport(selConfig({mode:'assisted'}));assert.match(broken.active.profileSelection.error,/riskProfiles/);
+ assert.equal(Object.hasOwn(configurationReport({routes:{}}).active,'profileSelection'),false);
+});
+test('reserved subcommand words cannot become new profile names',async()=>{
+ const {saveProfile,RESERVED_PROFILE_NAMES,profileMatchesRoutes,routeProviders}=await import('../extensions/delivery/setup.mjs');
+ for(const name of ['assisted','manual','keep','list','save','delete']){assert.ok(RESERVED_PROFILE_NAMES.includes(name));assert.throws(()=>saveProfile({version:1,routes:selRoutes},name,selRoutes),/reserved/);}
+ assert.equal(saveProfile({version:1,routes:selRoutes},'daily',selRoutes).profiles.daily.coder,'a/c');
+ assert.equal(profileMatchesRoutes(selConfig({mode:'assisted'}),'daily'),true);
+ assert.deepEqual(routeProviders({...selRoutes,coder:'b/x',quality:'b/y'}),['a','b']);
+});

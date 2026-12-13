@@ -143,3 +143,22 @@ test('headless operation is documented as opt-in, autonomous-only and waiting fo
  assert.match(skill,/## Headless sessions/);assert.match(skill,/do not call `delivery_execute`/i);assert.match(skill,/instead of working around it/i);
  assert.ok(existsSync(resolve(root,'docs/spark/specs/2026-10-14-headless-operation-design.md')));
 });
+
+test('assisted profile selection is documented as an opt-in recommendation, never automatic routing',()=>{
+ const read=file=>readFileSync(resolve(root,file),'utf8');
+ const config=read('docs/configuration.md'),readme=read('README.md'),security=read('SECURITY.md'),roadmap=read('docs/roadmap.md');
+ const skill=read('skills/orchestrate-delivery/SKILL.md'),models=read('skills/select-task-model/SKILL.md');
+ assert.match(config,/## Assisted profile selection/);assert.match(config,/Delivery never activates a profile on its own/);
+ assert.match(config,/exact string `"assisted"`/);assert.match(config,/raise.*never lower|higher of the declared level and the floor/is);
+ assert.match(config,/creates no proposal, run, lock or worker/);assert.match(config,/unchanged native `Delivery provider consent` dialog|native `Delivery provider consent` dialog/);
+ assert.match(config,/no fallback, substitution or escalation/i);assert.match(config,/Not provided: routing by subscription limits or usage/);
+ assert.match(config,/`cloud`, `codex`, `balanced`, `claude`/);assert.match(config,/`plannedWith`/);assert.match(config,/fails? closed|Fail closed/i);
+ assert.match(readme,/Assisted profile selection \(opt-in\)/);assert.match(readme,/plan approval never replaces provider consent/);
+ assert.match(security,/not a proposal, not approval and not provider consent/);assert.match(security,/never interpreted/);
+ assert.match(roadmap,/opt-in recommendation only/);assert.match(roadmap,/Assisted Recovery.*not promised/s);
+ assert.match(skill,/never switch profiles, edit routes or approve on their behalf/);assert.match(skill,/`risk`.*`riskReason`/s);
+ assert.match(models,/automatic profile selection/);assert.match(models,/leader never switches profiles/);
+ for(const text of [config,readme,roadmap,skill,models])assert.doesNotMatch(text,/automatic (model )?routing is (supported|available|shipped)|escalates automatically|falls back to another (profile|provider)/i);
+ assert.match(config,/native selection dialog \(switch to the recommended profile, stay on the active routes, choose another profile, decide later\)/);assert.match(config,/Only the user can answer either dialog/);
+ assert.match(readme,/native selection dialog opens/);assert.match(skill,/native selection dialog that only the user can answer/);assert.match(security,/native selection dialog or a typed/);
+});
