@@ -2,7 +2,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {spawnSync} from 'node:child_process';
-import {mkdtempSync,mkdirSync,cpSync,writeFileSync,readFileSync,readlinkSync,existsSync,rmSync,chmodSync} from 'node:fs';
+import {mkdtempSync,mkdirSync,cpSync,writeFileSync,readFileSync,readlinkSync,existsSync,rmSync,chmodSync,symlinkSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join,dirname} from 'node:path';
 import {fileURLToPath} from 'node:url';
@@ -70,8 +70,17 @@ test('a conflicting delivery path blocks linking but never the packages',t=>{
  assert.match(r.stdout+r.stderr,/Conflicting path: /);assert.match(r.stdout+r.stderr,/Remove or move the conflicting path/);
 });
 
+// A PATH holding the shell and coreutils the script needs, but never pi: a machine may well have pi in /usr/bin.
+function pathWithoutPi(home) {
+ const dir=join(home,'no-pi-bin');mkdirSync(dir);
+ const find=name=>(process.env.PATH||'').split(':').filter(Boolean).map(d=>join(d,name)).find(p=>existsSync(p));
+ for(const name of ['bash','env','ln','dirname','basename','readlink','realpath','mkdir','cat','sed','grep','awk','uname','id','rm','mv','cp','ls','head','tail','tr','sort','mktemp','touch','chmod','pwd','date','wc','cut','sleep']){
+  const target=find(name);if(target)symlinkSync(target,join(dir,name));
+ }
+ return dir;
+}
 test('missing pi fails before any change',t=>{
- const f=fixture(t);const r=f.run(['--skip-verify'],{PATH:'/usr/bin:/bin'});
+ const f=fixture(t);const r=f.run(['--skip-verify'],{PATH:pathWithoutPi(f.home)});
  assert.notEqual(r.status,0);assert.match(r.stderr,/Install pi first/);
  assert.equal(existsSync(f.agent),false);assert.equal(existsSync(f.log),false);
 });
