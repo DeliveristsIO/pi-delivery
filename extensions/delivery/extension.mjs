@@ -661,7 +661,7 @@ export function registerDelivery(pi,schemas=SCHEMAS,overrides={}) {
     if(selection.mode!=='assisted')return {info:plan.risk===undefined?null:{mode:'manual',...base}};
     for(const field of ['risk','riskReason'])if(plan[field]===undefined)throw new Error(`Assisted profile selection requires plan.${field}: classify the plan's risk (low, medium or high) with a short reason.`);
     const recommended=recommendedProfile(cfg,risk.effective);
-    const info={mode:'assisted',...base,recommendedProfile:recommended,plannedWith:opts.plannedWith??cfg.routes?.planning??null};
+    const info={mode:'assisted',...base,recommendedProfile:recommended,plannedWith:opts.plannedWith??(ctx.model?.provider && ctx.model?.id?`${ctx.model.provider}/${ctx.model.id}`:null)??cfg.routes?.planning??null};
     if(opts.decision)return {info:{...info,decision:opts.decision}};
     if(profileMatchesRoutes(cfg,recommended))return {info:{...info,decision:'recommended profile already active'}};
     return {info,cfg,recommendation:true};

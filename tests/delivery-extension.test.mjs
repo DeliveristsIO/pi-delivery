@@ -1338,3 +1338,10 @@ test('suggested setup with no fully available template saves nothing and says so
  const h=templateHarness({templates:[T.ghost],script:['Suggested profiles']});await setup(h);
  assert.deepEqual(h.store.config.profiles,{});assert.match(h.say(),/No template is fully available/);assert.equal(h.selects.length,1);assert.equal(h.dialogs.length,0);
 });
+
+test('assisted: plannedWith records the model active in the session, not the configured route',async()=>{
+ const h=selectionHarness();await begin(h);
+ h.ctx.model={provider:'other',id:'manual-pick'};
+ await h.invoke('delivery_plan',risky('medium'));
+ assert.equal(h.state().profileSelection.plannedWith,'other/manual-pick');
+});
