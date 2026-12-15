@@ -18,6 +18,8 @@ Assisted profile selection (opt-in) is advice. A recommendation is not a proposa
 
 Suggested profile templates read only the session model catalog and two template files; they never read credentials, `auth.json` or credential-resolving APIs. Template text is validated, bounded and shown with control characters rejected. Shipping or selecting a template is not provider consent: saving profiles and switching routes each use the native consent dialog, and unavailable templates are never trimmed or substituted.
 
+Guided route setup opens setup from `/delivery on` only in a session with UI. An assistant route request is offered only when templates or routes leave a gap; it sends catalog labels and current route IDs to the session model, never credentials. While the request is pending, `delivery_configure` can save routes with Delivery OFF, but only after the unchanged native `Delivery model routes` confirmation that model text cannot answer. A decline, reload, `/delivery off` or a new setup ends the request and removes the temporary tool. The proposal is a suggestion, not a measurement, and there is no fallback or substitution.
+
 ## Remaining trust
 
 Approved commands and coder shell tools run with your account permissions. They can execute project scripts and access files/network; prompts prohibit Git writes and unrelated edits but cannot sandbox arbitrary shell. Approve only commands and repositories you trust. Built-in read tools may read beyond the workspace; avoid secrets in task context. Runtime artifacts, session records and provider requests may contain source and check output. Do not publish them.

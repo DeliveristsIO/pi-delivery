@@ -18,7 +18,7 @@ function harness({initialTools=['read','bash','write','subagent'],entries=[],rep
  if(r.method==='status')data={fleet:{totalActive:0}};
  const reply=()=>this.listeners.get(`subagents:rpc:v1:reply:${r.requestId}`)({version:1,requestId:r.requestId,success:!(spawnError&&r.method==='spawn'),data,error:{message:'Provider unavailable'}});if(r.method==='ping'&&delayPing)setTimeout(reply,delayPing);else reply();
  }};
- const pi={events,on:(k,f)=>handlers[k]=f,registerTool:t=>tools[t.name]=t,registerCommand:(k,c)=>commands[k]=c,appendEntry:(customType,data)=>{saved.push({type:'custom',customType,data:structuredClone(data)});onSave(data);},sendMessage:m=>messages.push(m),getActiveTools:()=>activeTools.length?[...activeTools]:initialTools,setActiveTools:tools=>{activeTools.splice(0,activeTools.length,...tools);},setModel:async(model)=>{modelSets.push(model);return true;}};
+ const pi={events,on:(k,f)=>handlers[k]=f,registerTool:t=>tools[t.name]=t,registerCommand:(k,c)=>commands[k]=c,appendEntry:(customType,data)=>{saved.push({type:'custom',customType,data:structuredClone(data)});onSave(data);},sendMessage:(m,o)=>messages.push(o?{...m,options:o}:m),getActiveTools:()=>activeTools.length?[...activeTools]:initialTools,setActiveTools:tools=>{activeTools.splice(0,activeTools.length,...tools);},setModel:async(model)=>{modelSets.push(model);return true;}};
  const ctx={cwd:'/workspace',hasUI:true,ui:{setStatus(){},notify(){},confirm:async()=>true,select:async()=>null},sessionManager:{getBranch:()=>saved,getSessionId:()=>sessionId,getSessionFile:()=>sessionFile},modelRegistry:{getAvailable:()=>models}};
  const deps={child:false,loadTemplates:()=>({templates:[],errors:[],notes:[]}),readNativeStatus:nativeStatus,loadConfig:()=>({version:1,routes:Object.fromEntries(models.map(m=>[m.id,`test/${m.id}`])),repos:['/workspace']}),repoRoot:()=>'/workspace',snapshot:()=>structuredClone(snapshot),acquireLock:(root,owner)=>onLock('acquire',root,owner),releaseLock:(root,owner)=>{onLock('release',root,owner);if(releaseError)throw new Error("Lock ownership changed");},readOutcome:outcome || (()=>live?null:reports.shift()||approved),workingTreeEvidence:()=> 'dirty diff',validateCommands:()=>{},autoContinue:false,autoApprove:false,autoCommit:false,commitPaths:()=>{throw new Error("unexpected commit");},verifyCommand:async(_r,command)=>({command,code:typeof checkCode==='function'?checkCode(command):checkCode,signal:null,terminated:false,processClosed:true,output:'actual output'}),rpc,pollMs:1};
  if(realLocksRoot){ctx.cwd=realLocksRoot;deps.repoRoot=()=>realLocksRoot;deps.acquireLock=acquireLock;deps.releaseLock=releaseLock;}
@@ -324,7 +324,7 @@ test('confirmed route changes and setup reselect the planning model immediately 
  await h.invoke('delivery_configure',{routes:{quality:'test/security'}});
  assert.equal(savedRoutes.quality,'test/security');
  assert.deepEqual(h.modelSets,[{provider:'test',id:'planning'},{provider:'test',id:'planning'}]);
- h.ctx.ui.select=async(_,options)=>options[0];
+ h.ctx.ui.select=async(_,options)=>options.includes('Pick routes manually')?'Pick routes manually':options[0];
  await h.commands.delivery.handler('setup',h.ctx);
  assert.deepEqual(savedRoutes.quality,'test/planning');
  assert.deepEqual(h.modelSets,Array(3).fill({provider:'test',id:'planning'}));
@@ -1345,4 +1345,75 @@ test('assisted: plannedWith records the model active in the session, not the con
  h.ctx.model={provider:'other',id:'manual-pick'};
  await h.invoke('delivery_plan',risky('medium'));
  assert.equal(h.state().profileSelection.plannedWith,'other/manual-pick');
+});
+
+const guidedHarness=({routes={},templates=[],hasUI=true,script=[],confirm=true}={})=>{
+ const store={config:{version:1,routes:{...routes},repos:['/workspace']}},selects=[],dialogs=[];
+ const h=harness({overrides:{loadConfig:()=>structuredClone(store.config),configPath:()=>'isolated-delivery.json',saveConfig:(_p,c)=>{store.config=structuredClone(c);},loadTemplates:()=>({templates,errors:[],notes:[]})}});
+ h.ctx.hasUI=hasUI;
+ h.ctx.ui.select=async(title,options)=>{selects.push({title,options});const want=script.shift();return want===undefined?null:options.find(o=>o.startsWith(want))??null;};
+ h.ctx.ui.confirm=async(title,body)=>{dialogs.push({title,body});return Array.isArray(confirm)?confirm.shift():confirm;};
+ return Object.assign(h,{store,selects,dialogs,script,say:()=>h.messages.map(m=>String(m.content)).join('\n---\n')});
+};
+const fullRoutes={planning:'test/planning',coder:'test/coder',quality:'test/quality',security:'test/security'};
+const MANUAL=['Pick routes manually','test/planning','test/coder','test/quality','test/security'];
+test('guided on: missing routes open setup and Delivery turns ON after manual setup',async()=>{
+ const h=guidedHarness({script:[...MANUAL]});await h.start();
+ await h.commands.delivery.handler('on',h.ctx);
+ assert.match(h.say(),/missing or unavailable: planning, coder, quality, security\. Opening setup/);
+ assert.equal(h.selects[0].title,'Delivery setup');assert.equal(h.selects[0].options[0],'Ask the assistant to propose routes');
+ assert.deepEqual(h.store.config.routes,fullRoutes);assert.equal(h.state().enabled,true);assert.deepEqual(h.modelSets.at(-1),{provider:'test',id:'planning'});
+});
+test('guided on: cancelled setup keeps the planning error, or turns ON and names the remaining gap',async()=>{
+ const none=guidedHarness();await none.start();
+ await assert.rejects(none.commands.delivery.handler('on',none.ctx),/Missing\/unavailable exact model route: planning/);assert.equal(none.selects.length,1);
+ const partial=guidedHarness({routes:{planning:'test/planning',coder:'test/gone'}});await partial.start();
+ await partial.commands.delivery.handler('on',partial.ctx);assert.equal(partial.state().enabled,true);
+ assert.match(partial.say(),/Delivery is ON, but these routes are missing or unavailable: coder, quality, security/);
+});
+test('guided on: no UI keeps the existing error without dialogs; complete routes open no setup',async()=>{
+ const headless=guidedHarness({hasUI:false});await headless.start();
+ await assert.rejects(headless.commands.delivery.handler('on',headless.ctx),/Missing\/unavailable exact model route: planning/);assert.equal(headless.selects.length,0);
+ const ready=guidedHarness({routes:fullRoutes});await ready.start();await ready.commands.delivery.handler('on',ready.ctx);
+ assert.equal(ready.selects.length,0);assert.equal(ready.state().enabled,true);assert.doesNotMatch(ready.say(),/Opening setup|missing or unavailable/);
+});
+test('guided setup: the assistant option appears only with a template or route gap',async()=>{
+ const template={name:'base',description:'All test',routes:fullRoutes};
+ const covered=guidedHarness({routes:fullRoutes,templates:[template]});await covered.start();
+ await covered.commands.delivery.handler('setup',covered.ctx);assert.deepEqual(covered.selects[0].options,['Pick routes manually','Suggested profiles']);
+ const gap=guidedHarness({routes:{...fullRoutes,security:'test/gone'},templates:[template]});await gap.start();
+ await gap.commands.delivery.handler('setup',gap.ctx);assert.deepEqual(gap.selects[0].options,['Pick routes manually','Suggested profiles','Ask the assistant to propose routes']);
+ const noTemplate=guidedHarness({routes:fullRoutes});await noTemplate.start();
+ await noTemplate.commands.delivery.handler('setup',noTemplate.ctx);assert.equal(noTemplate.selects[0].options[0],'Ask the assistant to propose routes');
+});
+test('route request: assistant turn, temporary configure access, confirmed save turns Delivery ON',async()=>{
+ const h=guidedHarness({script:['Ask the assistant']});await h.start();
+ await assert.rejects(h.invoke('delivery_configure',{routes:fullRoutes}),/Delivery is OFF/);
+ await h.commands.delivery.handler('on',h.ctx);
+ const request=h.messages.find(m=>m.customType==='delivery-route-request');
+ assert.equal(request.display,false);assert.equal(request.options.triggerTurn,true);assert.match(request.content,/Propose exact routes for: planning, coder, quality, security/);assert.match(request.content,/test\/coder/);
+ assert.match(h.say(),/Asked the assistant to propose routes.*nothing is saved without it.*turns ON after you confirm/s);
+ assert.ok(h.activeTools.includes('delivery_configure'));assert.equal(h.state()?.enabled ?? false,false);
+ const inspection=JSON.parse(textOf(await h.invoke('delivery_configure')));assert.ok(inspection.available.some(label=>label.startsWith('test/planning')));
+ await assert.rejects(h.invoke('delivery_configure',{routes:{...fullRoutes,coder:'other/unknown'}}),/Missing\/unavailable exact model route: coder/);assert.equal(h.dialogs.length,0);
+ const saved=await h.invoke('delivery_configure',{routes:fullRoutes});
+ assert.match(textOf(saved),/Routes saved and Delivery turned ON/);assert.equal(h.dialogs.length,1);assert.match(h.dialogs[0].body,/Providers: test/);
+ assert.deepEqual(h.store.config.routes,fullRoutes);assert.equal(h.state().enabled,true);assert.deepEqual(h.modelSets.at(-1),{provider:'test',id:'planning'});
+});
+test('route request: a declined dialog saves nothing, restores tools and ends the request',async()=>{
+ const h=guidedHarness({routes:{planning:'test/planning'},script:['Ask the assistant'],confirm:false});await h.start();
+ await h.commands.delivery.handler('setup',h.ctx);
+ assert.match(h.messages.find(m=>m.customType==='delivery-route-request').content,/Propose exact routes for: coder, quality, security/);
+ await assert.rejects(h.invoke('delivery_configure',{routes:{coder:'test/coder',quality:'test/quality',security:'test/security'}}),/native confirmation/);
+ assert.deepEqual(h.store.config.routes,{planning:'test/planning'});assert.ok(!h.activeTools.includes('delivery_configure'));
+ await assert.rejects(h.invoke('delivery_configure',{routes:{coder:'test/coder'}}),/Delivery is OFF/);
+});
+test('route request: setup without /delivery on saves routes but leaves Delivery OFF; reload discards a pending request',async()=>{
+ const h=guidedHarness({routes:{planning:'test/planning'},script:['Ask the assistant']});await h.start();
+ await h.commands.delivery.handler('setup',h.ctx);
+ const saved=await h.invoke('delivery_configure',{routes:{coder:'test/coder',quality:'test/quality',security:'test/security'}});
+ assert.match(textOf(saved),/^Routes saved\.$/);assert.equal(h.state()?.enabled ?? false,false);assert.ok(!h.activeTools.includes('delivery_configure'));
+ const r=guidedHarness({script:['Ask the assistant']});await r.start();await r.commands.delivery.handler('setup',r.ctx);
+ assert.ok(r.activeTools.includes('delivery_configure'));await r.start();
+ assert.ok(!r.activeTools.includes('delivery_configure'));await assert.rejects(r.invoke('delivery_configure',{routes:fullRoutes}),/Delivery is OFF/);
 });

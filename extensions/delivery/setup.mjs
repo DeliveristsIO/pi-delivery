@@ -132,3 +132,22 @@ function selectionReport(config) {
   try {const selection=profileSelection(config);return {mode:selection.mode,...(selection.riskProfiles?{riskProfiles:selection.riskProfiles}:{})};}
   catch(error){return {mode:'assisted',error:error.message};}
 }
+
+// Guided setup: roles whose route is missing or not in the session catalog.
+export function routeGap(routes,availableIds) {
+  return PROFILE_ROLES.filter(role=>typeof routes?.[role]!=='string' || !availableIds.includes(routes[role]));
+}
+// Model-visible request for an assistant route proposal. Catalog facts only; the user confirms natively.
+export const ROUTE_REQUEST_CATALOG_LIMIT=12000;
+export function routeRequestText({routes={},roles,labels,offered=0}) {
+  let catalog='',shown=0;
+  for(const label of labels){if(catalog.length+label.length+1>ROUTE_REQUEST_CATALOG_LIMIT)break;catalog+=`${label}\n`;shown++;}
+  const current=PROFILE_ROLES.map(role=>`${role}=${typeof routes[role]==='string'?clean(routes[role]):'(none)'}`).join(' ');
+  return [
+    `Delivery route request from /delivery setup. Propose exact routes for: ${roles.join(', ')}.`,
+    `Current routes: ${current}. Fully available profile templates: ${offered}.`,
+    'Roles:',...roles.map(role=>`- ${role}: ${ROLE_HELP[role]}`),
+    `Session catalog (${shown} of ${labels.length} models${shown<labels.length?'; call delivery_configure without arguments for the full list':''}):`,catalog.trimEnd(),
+    'Rules: pick one exact provider/model ID from this catalog per requested role. Justify each choice briefly using only the catalog facts shown (context/output limits, input support, reasoning setting, catalog price or unknown); never infer quality, speed or price from a name, and say the choice is a suggestion, not a measurement. Name the providers that would receive task context (remote providers, including Ollama Cloud). Then call delivery_configure with {"routes":{...}} for the requested roles; the user confirms or declines in a native dialog. Do not retry with other models after a decline unless the user asks.',
+  ].join('\n');
+}

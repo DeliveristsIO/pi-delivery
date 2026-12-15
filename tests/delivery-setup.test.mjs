@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {modelLabel,ROLE_HELP} from '../extensions/delivery/setup.mjs';
+import {modelLabel,ROLE_HELP,routeGap,routeRequestText,ROUTE_REQUEST_CATALOG_LIMIT} from '../extensions/delivery/setup.mjs';
 
 test('unknown and zero catalog prices never imply free usage or capability',()=>{
  const label=modelLabel({provider:'custom',id:'model',cost:{input:0,output:0}});
@@ -92,4 +92,19 @@ test('reserved subcommand words cannot become new profile names',async()=>{
  assert.equal(saveProfile({version:1,routes:selRoutes},'daily',selRoutes).profiles.daily.coder,'a/c');
  assert.equal(profileMatchesRoutes(selConfig({mode:'assisted'}),'daily'),true);
  assert.deepEqual(routeProviders({...selRoutes,coder:'b/x',quality:'b/y'}),['a','b']);
+});
+
+test('routeGap lists missing and non-catalog roles in role order',()=>{
+  assert.deepEqual(routeGap({planning:'p/a',coder:'p/gone'},['p/a','p/b']),['coder','quality','security']);
+  assert.deepEqual(routeGap({planning:'p/a',coder:'p/a',quality:'p/b',security:'p/b'},['p/a','p/b']),[]);
+  assert.deepEqual(routeGap(undefined,[]),['planning','coder','quality','security']);
+});
+test('route request text carries roles, current routes, bounded catalog facts and consent rules',()=>{
+  const text=routeRequestText({routes:{planning:'p/a'},roles:['coder','security'],labels:['p/a · ctx 200k','p/b · ctx 100k'],offered:0});
+  assert.match(text,/Propose exact routes for: coder, security/);assert.match(text,/planning=p\/a coder=\(none\)/);
+  assert.match(text,new RegExp(ROLE_HELP.coder.slice(0,30)));assert.match(text,/2 of 2 models/);assert.match(text,/p\/b · ctx 100k/);
+  assert.match(text,/never infer quality, speed or price from a name/);assert.match(text,/native dialog/);assert.match(text,/delivery_configure/);
+  const many=Array.from({length:2000},(_,i)=>`prov/model-${i} · ctx 128k / out 8k · reasoning · text · price unknown/unpriced`);
+  const big=routeRequestText({roles:['planning'],labels:many});
+  assert.ok(big.length<ROUTE_REQUEST_CATALOG_LIMIT+3000);assert.match(big,/of 2000 models; call delivery_configure without arguments for the full list/);
 });
