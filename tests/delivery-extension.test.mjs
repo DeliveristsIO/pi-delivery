@@ -123,6 +123,7 @@ test('check-failure exhaustion derives a continuation from the failing receipt',
 test('autonomous mode launches a displayed plan without an approval turn',async()=>{
  const h=harness({overrides:{autoApprove:true}});await h.start();await h.commands.delivery.handler('on',h.ctx);
  const response=await h.invoke('delivery_plan',plan());assert.match(textOf(response),/Autonomous mode: launched without an approval turn/);
+ const shown=h.messages.find(m=>m.details?.proposal).content;assert.match(shown,/Autonomous mode: launching now/);assert.doesNotMatch(shown,/Reply Approved|^\{/m);
  assert.equal((await h.wait()).stage,'complete');assert.ok(h.calls.some(c=>c.method==='spawn'&&c.params.agent==='delivery-coder'));
  const guidance=h.handlers.before_agent_start().message.content;assert.match(guidance,/Autonomous mode/);
 });
@@ -181,8 +182,8 @@ test('timeouts.commandMs in delivery.json sets the host check timeout; default i
   const proposal=h.messages.at(-1).content;await h.input('Approved');await h.invoke('delivery_execute');assert.equal((await h.wait()).stage,'complete');
   return proposal;
  };
- assert.match(await run(base()),/"checksTimeoutMs": 120000/);assert.deepEqual([...new Set(seen)],[120000]);
- assert.match(await run({...base(),timeouts:{commandMs:900000}}),/"checksTimeoutMs": 900000/);assert.deepEqual([...new Set(seen)],[900000]);
+ assert.match(await run(base()),/check timeout 120000 ms/);assert.deepEqual([...new Set(seen)],[120000]);
+ assert.match(await run({...base(),timeouts:{commandMs:900000}}),/check timeout 900000 ms/);assert.deepEqual([...new Set(seen)],[900000]);
  const h=harness({overrides:{loadConfig:()=>({...base(),timeouts:{commandMs:'15m'}})}});
  await h.start();await h.commands.delivery.handler('on',h.ctx);await assert.rejects(h.invoke('delivery_plan',plan()),/timeouts\.commandMs/);
 });
@@ -939,7 +940,7 @@ test('fresh continuation replaces old v2 block without recovery metadata, never 
  await h.invoke('delivery_plan',revised);
  assert.equal(h.state().stage,'awaiting-approval');assert.equal(h.state().superseded.run,'old-run');assert.notEqual(h.state().run,'old-run');
  assert.deepEqual(h.saved.find(e=>e.customType==='delivery-superseded-v1').data,{...old,toolsBefore:['read','bash','write','subagent']});
- assert.match(h.messages.map(m=>m.content).join('\n'),/omissions are not passing evidence/);
+ assert.match(h.messages.map(m=>m.content).join('\n'),/Replaces blocked run old-run.*approval is not inherited/);assert.deepEqual(h.messages.at(-1).details.previousPlan,old.plan);
  await assert.rejects(h.invoke('delivery_execute'),/approval/i);assert.equal(h.calls.filter(c=>c.method==='spawn').length,0);
  await h.input('Approved');await h.invoke('delivery_execute');assert.equal((await h.wait()).stage,'complete');
 });
@@ -1076,7 +1077,7 @@ test('assisted: a sensitive path forces high and the display names the raising s
 test('assisted: recommended profile already active proceeds to the normal proposal with the selection block',async()=>{
  const h=selectionHarness();await begin(h);
  await h.invoke('delivery_plan',risky('medium'));
- const proposal=h.say();assert.match(proposal,/"profileSelection"/);assert.match(proposal,/Reply Approved/);
+ const proposal=h.say();assert.match(proposal,/Profile: daily \(recommended profile already active; effective risk medium\)/);assert.match(proposal,/Reply Approved/);assert.deepEqual(h.messages.at(-1).details.proposal.profileSelection,h.state().profileSelection);
  const block=h.state().profileSelection;
  assert.deepEqual({...block,providers:undefined},{mode:'assisted',declaredRisk:'medium',effectiveRisk:'medium',floorReason:null,riskReason:'Because medium',recommendedProfile:'daily',plannedWith:'test/planning',decision:'recommended profile already active',boundProfile:'daily',providers:undefined});
  assert.deepEqual(block.providers,['test']);assert.equal(h.state().stage,'awaiting-approval');
