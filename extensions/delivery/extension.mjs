@@ -7,7 +7,7 @@ import {randomUUID,createHash} from 'node:crypto';
 import {ROLES,AGENTS,SCHEMAS,REPORT_SCHEMA,VERIFIER_REPORT_SCHEMA,validateBrowser,validate,validatePlan,validateReport,validateRoutes,isApproval,assertUnchanged,assertCoderChanges,assertScope,securitySensitive,snapshotCoverage,effectiveRisk} from './policy.mjs';
 import * as io from './io.mjs';
 import {rpc} from './rpc.mjs';
-import {modelLabel,ROLE_HELP,commandTimeout,configurationReport,profileNames,activeProfile,saveProfile,deleteProfile,profileRoutes,profileSelection,recommendedProfile,validateProfileSelection,profileMatchesRoutes,routeProviders,routeGap,routeRequestText} from './setup.mjs';
+import {modelLabel,ROLE_HELP,commandTimeout,configurationReport,profileNames,activeProfile,saveProfile,deleteProfile,profileRoutes,profileSelection,recommendedProfile,validateProfileSelection,profileMatchesRoutes,routeProviders,routeGap,routeRequestText,rememberedProfile,rememberProfile,forgetProfile} from './setup.mjs';
 import {readIssues} from './issues.mjs';
 
 const ENTRY='delivery-coordinator-v2';
@@ -699,16 +699,39 @@ export function registerDelivery(pi,schemas=SCHEMAS,overrides={}) {
     if(!ctx.hasUI)throw new Error(`${text}\nThis session has no UI, so no decision can be recorded: set the routes beforehand (profile switch needs native confirmation) and submit the plan again.`);
     // The leader replaced a displayed, not yet approved proposal with this plan: withdraw it, so it can
     // no longer be approved and the profile switch is not refused for a proposal nobody will run.
-    let withdrawn='';
-    if(state.stage==='awaiting-approval' && !state.leased && !state.active && !state.pendingCheck){
-      withdrawn=`\nThe earlier displayed proposal "${clip(state.plan?.title,200)}" was withdrawn; it was replaced by this plan.`;
-      state={...initial(),toolsBefore:[...(toolsBefore||[])],enabled:true};approval=false;save();
-    }
+    const withdrawn=withdrawUnapproved();
     pendingRecommendation={plan:structuredClone(plan),plannedWith:info.plannedWith,fingerprint:fingerprint(cfg),recommended:info.recommendedProfile};
     display(text+withdrawn);
     const decided=await decideInteractively(info,cfg);
     if(decided)return decided;
     return result('Profile recommendation displayed; no proposal was created and nothing launched. Wait for the user to decide with /delivery profile; approval phrases cannot decide.');
+  }
+  function withdrawUnapproved() {
+    if(state.stage!=='awaiting-approval' || state.leased || state.active || state.pendingCheck)return '';
+    const text=`\nThe earlier displayed proposal "${clip(state.plan?.title,200)}" was withdrawn; it was replaced by this plan.`;
+    state={...initial(),toolsBefore:[...(toolsBefore||[])],enabled:true};approval=false;save();
+    return text;
+  }
+  // Remembered consent: switch to the recommended profile without dialogs only when the user allowed
+  // exactly these routes earlier. Anything else (changed routes, unavailable model, blocked run) asks as before.
+  async function autoSwitch({info,cfg}) {
+    const name=info.recommendedProfile;
+    if(!rememberedProfile(cfg,name))return null;
+    let routes;try{routes=validateRoutes(profileRoutes(cfg,name),available().map(id),ROLES);}catch{return null;}
+    const withdrawn=withdrawUnapproved();
+    if(routeChangeBlocker())return null;
+    d.saveConfig(d.configPath(),{...cfg,routes:{...cfg.routes,...routes}});await applyPlanningRoute(routes);
+    display(`Switched to profile "${name}" automatically for risk ${info.effectiveRisk}: you allowed its providers (${routeProviders(routes).join(', ')}) earlier. /delivery profile forget ${name} stops this.${withdrawn}`);
+    return {...info,decision:'auto-switched to recommended (remembered consent)'};
+  }
+  // Offered once a switch succeeded, for profiles assisted selection can recommend.
+  async function offerRemember(name) {
+    const cfg=config();
+    let mapped=false;try{const sel=profileSelection(cfg);mapped=sel.mode==='assisted' && Object.values(sel.riskProfiles).includes(name);}catch{}
+    if(!mapped || rememberedProfile(cfg,name) || typeof ctx.ui?.confirm!=='function')return;
+    const providers=routeProviders(profileRoutes(cfg,name)).join(', ');
+    if(!await ctx.ui.confirm('Remember provider consent',`Switch to "${name}" automatically whenever assisted selection recommends it? Approved context goes to: ${providers}. Applies only while the profile keeps exactly these models; /delivery profile forget ${name} revokes it.`))return;
+    d.saveConfig(d.configPath(),rememberProfile(config(),name));display(`Remembered: assisted selection switches to "${name}" without asking while its models stay the same.`);
   }
   // The one profile switch: route-change blockers, catalog validation and the native provider consent
   // dialog. Returns the pending recommendation (judged BEFORE routes change) when it still applies.
@@ -719,6 +742,7 @@ export function registerDelivery(pi,schemas=SCHEMAS,overrides={}) {
     if(!ctx.hasUI || !await ctx.ui.confirm('Delivery provider consent',`Switch to profile "${name}"? Approved context will be sent to these exact provider/models.\n${JSON.stringify(routes)}`))throw new Error('Profile switch requires native confirmation.');
     const pending=takePendingRecommendation(current);
     d.saveConfig(d.configPath(),{...current,routes:{...current.routes,...routes}});await applyPlanningRoute(routes);display(`Switched to profile "${name}".`);
+    await offerRemember(name);
     return pending;
   }
   // Suggested profile templates: availability-filtered author suggestions. No credentials are read and
@@ -867,8 +891,8 @@ export function registerDelivery(pi,schemas=SCHEMAS,overrides={}) {
       if(opts.internal)selection=state.profileSelection??null;
       else {
         const chosen=selectProfile(plan,opts);
-        if(chosen.recommendation)return await recommend(plan,chosen);
-        selection=chosen.info;
+        if(chosen.recommendation){selection=await autoSwitch(chosen);if(!selection)return await recommend(plan,chosen);}
+        else selection=chosen.info;
       }
       const routes=routesFor(plan);
       const profileBlock=selection?(opts.internal?selection:{...selection,boundProfile:(()=>{try{return activeProfile(config());}catch{return null;}})(),providers:routeProviders(routes)}):null;
@@ -939,7 +963,7 @@ export function registerDelivery(pi,schemas=SCHEMAS,overrides={}) {
     catch(error){return `\nProfile selection invalid: ${error.message}`;}
   };
   const SUBCOMMANDS=[['on','Enable delivery for this session; select the configured planning route.'],['off','Explicit settled unmanaged handoff; retained ownership must settle first.'],['status','Inspect run state, reports and real check receipts.'],['approve','Approve the displayed unchanged proposal.'],['stop','Request cancellation of the exact retained worker; not closure.'],['resume','Observe/reconcile only the exact retained native worker.'],['setup','Pick exact provider/model routes interactively; optionally save a profile.'],['profile','Switch, list, save or delete named route profiles.']];
-  const PROFILE_ACTIONS=[['list','List profiles and mark the active one.'],['save','Save the current routes as a profile: profile save <name>.'],['delete','Delete a named profile: profile delete <name>.'],['suggest','Show suggested profile templates available in this session (read-only).'],['assisted','Enable assisted selection: recommend a profile by plan risk (opt-in).'],['manual','Disable assisted selection; discard a pending recommendation.'],['keep','Keep the active routes for the plan with a pending recommendation.']];
+  const PROFILE_ACTIONS=[['list','List profiles and mark the active one.'],['save','Save the current routes as a profile: profile save <name>.'],['delete','Delete a named profile: profile delete <name>.'],['suggest','Show suggested profile templates available in this session (read-only).'],['assisted','Enable assisted selection: recommend a profile by plan risk (opt-in).'],['manual','Disable assisted selection; discard a pending recommendation.'],['keep','Keep the active routes for the plan with a pending recommendation.'],['forget','Revoke remembered consent: profile forget [name] (all without a name).']];
   function argumentCompletions(prefix) {
     const text=String(prefix ?? '').replace(/^\s+/,'');
     const items=pairs=>pairs.filter(([value])=>value.startsWith(text)).map(([value,description])=>({value,label:value,description}));
@@ -964,7 +988,7 @@ export function registerDelivery(pi,schemas=SCHEMAS,overrides={}) {
       const current=config(),words=action.split(/\s+/).slice(1),names=profileNames(current);
       const [sub,arg]=words;
       // Listing is read-only: available even while a worker runs.
-      if(sub==='list' || (!words.length && !ctx.hasUI)){display(`Profiles: ${names.map(n=>n===activeProfile(current)?`${n} (active)`:n).join(', ')||'none'}\nActive routes: ${JSON.stringify(current.routes)}\nUse /delivery profile <name> | save <name> | delete <name> | assisted | manual | keep${selectionLine(current)}${routeChangeBlocker()?`\nSwitching is unavailable now: ${routeChangeBlocker()}`:''}`);return;}
+      if(sub==='list' || (!words.length && !ctx.hasUI)){display(`Profiles: ${names.map(n=>`${n}${n===activeProfile(current)?' (active)':''}${rememberedProfile(current,n)?' (auto)':''}`).join(', ')||'none'}\nActive routes: ${JSON.stringify(current.routes)}\nUse /delivery profile <name> | save <name> | delete <name> | forget [name] | assisted | manual | keep${selectionLine(current)}${routeChangeBlocker()?`\nSwitching is unavailable now: ${routeChangeBlocker()}`:''}`);return;}
       if(sub==='suggest'){display(templateText(templateReport()));return;}
       if(sub==='assisted'){
         const raw=current.profileSelection,next={...current,profileSelection:{...(raw && typeof raw==='object' && !Array.isArray(raw)?raw:{}),mode:'assisted'}};
@@ -982,6 +1006,10 @@ export function registerDelivery(pi,schemas=SCHEMAS,overrides={}) {
         await launchIfAutonomous(await proposePlan(pending.plan,{decision:'user kept active routes',plannedWith:pending.plannedWith}),execute);return;
       }
       if(sub==='save'){d.saveConfig(d.configPath(),saveProfile(current,arg,current.routes));display(`Profile "${arg}" saved from current routes.`);return;}
+      if(sub==='forget'){
+        if(arg!==undefined && !names.includes(arg))throw new Error(`Unknown profile "${arg}".`);
+        d.saveConfig(d.configPath(),forgetProfile(current,arg));display(arg?`Forgot remembered consent for "${arg}"; switching to it asks again.`:'Forgot all remembered profile consents; every switch asks again.');return;
+      }
       if(sub==='delete'){d.saveConfig(d.configPath(),deleteProfile(current,arg));display(`Profile "${arg}" deleted.`);return;}
       // save/delete only edit the profile book; switching changes active routes.
       let name=sub;

@@ -20,7 +20,7 @@ test('versioned IDs stay intact and labels expose registry data without rankings
 test('configuration inspection separates effective defaults from ignored fields without exposing their values',async()=>{
  const {configurationReport}=await import('../extensions/delivery/setup.mjs');
  const report=configurationReport({version:1,routes:{planning:'p/plan',spec:'p/old'},repos:['/private'],profiles:{secret:'private'},extra:1,timeouts:{coder:42}});
- assert.deepEqual(report.active,{routes:{planning:'p/plan'},profiles:[],activeProfile:null,approval:'autonomous',commit:true,timeouts:{commandMs:120000}});
+ assert.deepEqual(report.active,{routes:{planning:'p/plan'},profiles:[],activeProfile:null,rememberedProfiles:[],approval:'autonomous',commit:true,timeouts:{commandMs:120000}});
  assert.deepEqual(report.inactiveSettings.map(s=>s.path),['routes.spec','repos','extra','timeouts.coder']);
  assert.doesNotMatch(JSON.stringify(report),/private|p\/old/);
 });

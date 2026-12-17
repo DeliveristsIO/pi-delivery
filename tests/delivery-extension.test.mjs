@@ -336,7 +336,7 @@ test('delivery argument completion offers subcommands and existing profile names
  const values=prefix=>(h.commands.delivery.getArgumentCompletions(prefix) || []).map(item=>item.value);
  assert.deepEqual(values(''),['on','off','status','approve','stop','resume','setup','profile']);
  assert.deepEqual(values('pr'),['profile']);
- assert.deepEqual(values('profile '),['profile list','profile save','profile delete','profile suggest','profile assisted','profile manual','profile keep','profile alpha','profile beta']);
+ assert.deepEqual(values('profile '),['profile list','profile save','profile delete','profile suggest','profile assisted','profile manual','profile keep','profile forget','profile alpha','profile beta']);
  assert.deepEqual(values('profile b'),['profile beta']);
  const [active]=h.commands.delivery.getArgumentCompletions('profile al');
  assert.equal(active.value,'profile alpha');assert.match(active.description,/active profile/i);
@@ -1104,7 +1104,7 @@ test('assisted: accepting the recommendation runs the unchanged consent dialog, 
  const h=selectionHarness();await begin(h);
  await h.invoke('delivery_plan',risky('high'));
  await h.commands.delivery.handler('profile premium',h.ctx);
- assert.equal(h.dialogs.length,1);assert.equal(h.dialogs[0].title,'Delivery provider consent');assert.match(h.dialogs[0].body,/exact provider\/models/);
+ assert.equal(h.dialogs.length,2);assert.equal(h.dialogs[0].title,'Delivery provider consent');assert.match(h.dialogs[0].body,/exact provider\/models/);assert.equal(h.dialogs[1].title,'Remember provider consent');
  assert.equal(h.store.config.routes.planning,'test/security');
  const block=h.state().profileSelection;
  assert.equal(block.decision,'user switched to recommended');assert.equal(block.boundProfile,'premium');assert.equal(block.plannedWith,'test/planning');assert.equal(block.effectiveRisk,'high');
@@ -1226,7 +1226,7 @@ test('assisted dialog: accepting the recommendation needs no typing, only the se
  const response=await h.invoke('delivery_plan',risky('high'));
  assert.equal(h.selects.length,1);assert.match(h.selects[0].title,/Risk high.*"premium"/);
  assert.deepEqual(h.selects[0].options,['Switch to premium','Stay on daily','Choose another profile…','Decide later']);
- assert.equal(h.dialogs.length,1);assert.equal(h.dialogs[0].title,'Delivery provider consent');
+ assert.equal(h.dialogs.length,2);assert.equal(h.dialogs[0].title,'Delivery provider consent');assert.equal(h.dialogs[1].title,'Remember provider consent');
  assert.equal(h.store.config.routes.planning,'test/security');
  assert.equal(h.state().stage,'awaiting-approval');assert.equal(h.state().profileSelection.decision,'user switched to recommended');assert.equal(h.state().profileSelection.boundProfile,'premium');
  assert.equal(h.spawns(),0);assert.doesNotMatch(textOf(response),/Profile recommendation displayed/);
@@ -1242,7 +1242,7 @@ test('assisted dialog: choosing another profile lists the others and still asks 
  const h=selectionHarness({script:['Choose another','economy']});await begin(h);
  await h.invoke('delivery_plan',risky('high'));
  assert.equal(h.selects.length,2);assert.equal(h.selects[1].options.length,2);assert.ok(h.selects[1].options.every(o=>!o.startsWith('premium')));
- assert.equal(h.dialogs.length,1);assert.equal(h.store.config.routes.coder,'test/planning');
+ assert.deepEqual(h.dialogs.map(d=>d.title),['Delivery provider consent','Remember provider consent']);assert.equal(h.store.config.routes.coder,'test/planning');
  assert.equal(h.state().profileSelection.decision,'user switched to economy');
 });
 test('assisted dialog: a declined consent, cancel or "decide later" leaves the recommendation pending for the commands',async()=>{
@@ -1416,4 +1416,56 @@ test('route request: setup without /delivery on saves routes but leaves Delivery
  const r=guidedHarness({script:['Ask the assistant']});await r.start();await r.commands.delivery.handler('setup',r.ctx);
  assert.ok(r.activeTools.includes('delivery_configure'));await r.start();
  assert.ok(!r.activeTools.includes('delivery_configure'));await assert.rejects(r.invoke('delivery_configure',{routes:fullRoutes}),/Delivery is OFF/);
+});
+
+const premiumConsent={premium:{...selProfiles.premium}};
+test('remembered consent: offered after a mapped switch; later recommendations switch without any dialog',async()=>{
+ const h=selectionHarness({script:['Switch to premium']});await begin(h);
+ await h.invoke('delivery_plan',risky('high'));
+ assert.equal(h.dialogs[1].title,'Remember provider consent');assert.match(h.dialogs[1].body,/premium.*test.*profile forget premium/s);
+ assert.deepEqual(h.store.config.profileConsents,premiumConsent);
+ h.store.config.routes={...selBase};
+ const dialogs=h.dialogs.length,selects=h.selects.length;
+ await h.invoke('delivery_plan',risky('high',{title:'Second'}));
+ assert.equal(h.dialogs.length,dialogs);assert.equal(h.selects.length,selects);
+ assert.equal(h.store.config.routes.planning,'test/security');assert.match(h.say(),/Switched to profile "premium" automatically for risk high.*profile forget premium/);
+ const block=h.state().profileSelection;assert.equal(block.decision,'auto-switched to recommended (remembered consent)');assert.equal(block.boundProfile,'premium');
+ assert.equal(h.state().stage,'awaiting-approval');assert.equal(h.state().plan.title,'Second');
+});
+test('remembered consent: a declined offer remembers nothing and the next switch asks again',async()=>{
+ const h=selectionHarness({script:['Switch to premium'],confirm:[true,false]});await begin(h);
+ await h.invoke('delivery_plan',risky('high'));
+ assert.equal(h.store.config.profileConsents,undefined);assert.equal(h.store.config.routes.planning,'test/security');
+ h.store.config.routes={...selBase};h.setConfirm(false);
+ await h.invoke('delivery_plan',risky('high',{title:'Again'}));assert.equal(h.store.config.routes.planning,'test/planning');assert.equal(h.state()?.plan,null);
+});
+test('remembered consent: changed profile routes, unavailable models or a manual mapping never switch silently',async()=>{
+ const changed=selectionHarness({profiles:{...selProfiles,premium:{...selProfiles.premium,coder:'test/quality'}}});changed.store.config.profileConsents=structuredClone(premiumConsent);await begin(changed);
+ await changed.invoke('delivery_plan',risky('high'));assert.deepEqual(changed.store.config.routes,selBase);assert.match(changed.say(),/Recommended profile "premium"/);assert.equal(changed.selects.length,1);
+ const gone=selectionHarness({profiles:{...selProfiles,premium:{...selProfiles.premium,security:'other/gone'}}});gone.store.config.profileConsents={premium:{...selProfiles.premium,security:'other/gone'}};await begin(gone);
+ await gone.invoke('delivery_plan',risky('high'));assert.deepEqual(gone.store.config.routes,selBase);assert.match(gone.say(),/Recommended profile "premium"/);
+ const off=selectionHarness({selection:{mode:'manual',riskProfiles:selMap}});off.store.config.profileConsents=structuredClone(premiumConsent);await begin(off);
+ await off.invoke('delivery_plan',risky('high'));assert.deepEqual(off.store.config.routes,selBase);assert.equal(off.state().stage,'awaiting-approval');
+});
+test('remembered consent: a session without UI uses it; without it the blocking diagnostic stays',async()=>{
+ const h=selectionHarness({hasUI:false,approval:null,autoApprove:true});h.store.config.profileConsents=structuredClone(premiumConsent);
+ await h.start();await h.commands.delivery.handler('on',h.ctx);
+ await h.invoke('delivery_plan',risky('high'));assert.equal((await h.wait()).stage,'complete');assert.equal(h.store.config.routes.planning,'test/security');
+ assert.equal(h.state().routes.planning,'test/security');
+});
+test('remembered consent: an unapproved displayed proposal is withdrawn before the automatic switch',async()=>{
+ const h=selectionHarness();h.store.config.profileConsents=structuredClone(premiumConsent);await begin(h);
+ await h.invoke('delivery_plan',risky('medium',{title:'First'}));assert.equal(h.state().stage,'awaiting-approval');
+ await h.invoke('delivery_plan',risky('high',{title:'Replacement'}));
+ assert.match(h.say(),/automatically.*earlier displayed proposal "First" was withdrawn/s);assert.equal(h.state().plan.title,'Replacement');assert.equal(h.state().routes.planning,'test/security');
+});
+test('remembered consent: list marks it, forget and delete revoke it, forget is reserved',async()=>{
+ const h=selectionHarness();h.store.config.profileConsents={...structuredClone(premiumConsent),economy:{...selProfiles.economy}};await begin(h);
+ await h.commands.delivery.handler('profile list',h.ctx);assert.match(h.say(),/premium \(auto\)/);assert.match(h.say(),/forget \[name\]/);
+ await h.commands.delivery.handler('profile forget premium',h.ctx);assert.deepEqual(Object.keys(h.store.config.profileConsents),['economy']);
+ await assert.rejects(h.commands.delivery.handler('profile forget nope',h.ctx),/Unknown profile/);
+ await h.commands.delivery.handler('profile delete economy',h.ctx);assert.deepEqual(h.store.config.profileConsents,{});
+ h.store.config.profileConsents=structuredClone(premiumConsent);await h.commands.delivery.handler('profile forget',h.ctx);assert.equal(h.store.config.profileConsents,undefined);
+ await assert.rejects(h.commands.delivery.handler('profile save forget',h.ctx),/reserved/);
+ const report=JSON.parse(textOf(await h.invoke('delivery_configure')));assert.deepEqual(report.active.rememberedProfiles,[]);assert.ok(!report.inactiveSettings.some(s=>s.path==='profileConsents'));
 });

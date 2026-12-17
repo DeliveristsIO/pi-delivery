@@ -32,7 +32,7 @@ export function configurationReport(config) {
   const inactiveSettings=[];
   const ignored=path=>inactiveSettings.push({path,reason:'Retained in configuration; not used by the coordinator.'});
   for(const role of Object.keys(config.routes || {}))if(!roles.includes(role))ignored(`routes.${role}`);
-  for(const key of Object.keys(config))if(!['version','routes','approval','commit','timeouts','profiles','profileSelection'].includes(key))ignored(key);
+  for(const key of Object.keys(config))if(!['version','routes','approval','commit','timeouts','profiles','profileSelection','profileConsents'].includes(key))ignored(key);
   const selection=config.profileSelection;
   if(selection && typeof selection==='object' && !Array.isArray(selection)){
     for(const key of Object.keys(selection))if(!['mode','riskProfiles'].includes(key))ignored(`profileSelection.${key}`);
@@ -44,6 +44,7 @@ export function configurationReport(config) {
       routes:Object.fromEntries(roles.filter(role=>config.routes?.[role]!==undefined).map(role=>[role,config.routes[role]])),
       profiles:profileNames(config),
       activeProfile:activeProfile(config),
+      rememberedProfiles:rememberedProfiles(config),
       approval:config.approval==='manual'?'manual':'autonomous',
       commit:config.commit!==false,
       timeouts:{commandMs:commandTimeout(config)},
@@ -62,7 +63,7 @@ export function profileNames(config) {
   return profiles && typeof profiles==='object' && !Array.isArray(profiles) ? Object.keys(profiles).filter(name=>PROFILE_NAME.test(name) && PROFILE_ROLES.every(role=>typeof profiles[name]?.[role]==='string' && profiles[name][role])) : [];
 }
 // Words the /delivery profile command interprets itself; new profiles cannot take them.
-export const RESERVED_PROFILE_NAMES=['assisted','manual','keep','list','save','delete','suggest'];
+export const RESERVED_PROFILE_NAMES=['assisted','manual','keep','list','save','delete','suggest','forget'];
 export function checkProfileName(name) {
   if(typeof name!=='string' || !PROFILE_NAME.test(name) || name==='__proto__')throw new Error('Profile name must be 1-40 characters: letters, digits, dot, underscore or dash.');
   if(RESERVED_PROFILE_NAMES.includes(name))throw new Error(`Profile name "${name}" is reserved for /delivery profile subcommands (${RESERVED_PROFILE_NAMES.join(', ')}).`);
@@ -80,7 +81,27 @@ export function saveProfile(config,name,routes) {
 export function deleteProfile(config,name) {
   if(!profileNames(config).includes(name))throw new Error(`Unknown profile "${name}".`);
   const {[name]:_removed,...rest}=config.profiles;
-  return {...config,profiles:rest};
+  return forgetProfile({...config,profiles:rest},name);
+}
+// Remembered provider consent: the exact routes a user allowed assisted selection to switch to without
+// a dialog. It applies only while the profile still has exactly these routes; any edit invalidates it.
+export function rememberedProfile(config,name) {
+  const consent=config?.profileConsents?.[name];
+  if(!isPlain(config?.profileConsents) || !isPlain(consent) || !profileNames(config).includes(name))return false;
+  const routes=config.profiles[name];
+  return Object.keys(consent).length===PROFILE_ROLES.length && PROFILE_ROLES.every(role=>consent[role]===routes[role]);
+}
+export const rememberedProfiles=config=>profileNames(config).filter(name=>rememberedProfile(config,name));
+export function rememberProfile(config,name) {
+  const routes=profileRoutes(config,name);
+  return {...config,profileConsents:{...(isPlain(config.profileConsents)?config.profileConsents:{}),[name]:routes}};
+}
+// Without a name every remembered consent is forgotten.
+export function forgetProfile(config,name) {
+  if(!isPlain(config.profileConsents))return config;
+  if(name===undefined){const {profileConsents:_all,...rest}=config;return rest;}
+  const {[name]:_removed,...kept}=config.profileConsents;
+  return {...config,profileConsents:kept};
 }
 export function profileRoutes(config,name) {
   if(!profileNames(config).includes(name))throw new Error(`Unknown profile "${name}". Known: ${profileNames(config).join(', ')||'none'}.`);
