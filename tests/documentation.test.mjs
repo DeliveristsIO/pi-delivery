@@ -175,3 +175,21 @@ test('suggested profile templates are documented as availability-filtered sugges
  const pkg=JSON.parse(read('package.json'));assert.ok(pkg.files.includes('templates/profiles.json'));assert.ok(pkg.files.includes('extensions/delivery/templates.mjs'));
 });
 
+test('limit fallback is documented as the one consented exception to exact, unchanging routes',()=>{
+ const read=file=>readFileSync(resolve(root,file),'utf8');
+ const config=read('docs/configuration.md'),readme=read('README.md'),security=read('SECURITY.md'),roadmap=read('docs/roadmap.md');
+ const skill=read('skills/orchestrate-delivery/SKILL.md'),models=read('skills/select-task-model/SKILL.md');
+ assert.match(config,/## Limit fallback/);assert.match(config,/`\/delivery profile fallback <name> \[<name> \.\.\.\]`/);assert.match(config,/`\/delivery profile fallback off`/);
+ assert.match(config,/Opt-in\. Without a list a usage limit blocks the run/);assert.match(config,/only a provider usage limit/i);
+ assert.match(config,/native consent dialog names every exact model/);assert.match(config,/edited after that consent is skipped/);
+ assert.match(config,/Active `routes` and the planning model never change/);assert.match(config,/at most once per plan/);
+ assert.match(config,/same run, same stage/i);assert.match(config,/Limits are not predicted/);
+ // The standing guarantee stays stated, now with its exception named next to it.
+ assert.match(config,/no fallback, substitution or escalation[^.]*\. The one exception is \[limit fallback\]/i);
+ assert.match(readme,/## Limit fallback/);assert.match(readme,/one opt-in exception/);assert.match(readme,/\/delivery profile fallback/);
+ assert.match(security,/limit fallback/i);assert.match(security,/consent dialog/);
+ assert.match(roadmap,/Limit fallback is shipped/);assert.match(roadmap,/Any other automatic selection, escalation, fallback or substitution/);
+ assert.match(skill,/provider usage limit/);assert.match(skill,/never switch routes yourself/i);
+ assert.match(models,/limit fallback/i);assert.match(models,/any other failed route stops for diagnosis/i);
+ for(const text of [config,readme,security,roadmap,skill,models])assert.doesNotMatch(text,/falls back automatically on (any|every) (failure|error)|picks (a|the) (best|cheapest) (model|profile)/i);
+});

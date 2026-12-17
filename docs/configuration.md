@@ -22,7 +22,7 @@ Delivery reads `delivery.json` from `PI_CODING_AGENT_DIR` or `~/.pi/agent`. Exis
 }
 ```
 
-Use real exact IDs from the installed catalog, not these placeholders. Availability is not proof of successful inference. Every native launch specifies its exact model; no silent substitution or fallback. Combined specification/quality review uses `quality`. `spec`, `repos`, fallback lists and old correction settings are retained in the file for compatibility but do not operate runtime machinery. Enabling delivery is an explicit session action, never automatic from `repos`.
+Use real exact IDs from the installed catalog, not these placeholders. Availability is not proof of successful inference. Every native launch specifies its exact model; no silent substitution or fallback (the only automatic route change is the opt-in [limit fallback](#limit-fallback) the user configured and consented to). Combined specification/quality review uses `quality`. `spec`, `repos`, legacy fallback model lists and old correction settings are retained in the file for compatibility but do not operate runtime machinery. Enabling delivery is an explicit session action, never automatic from `repos`.
 
 One timeout setting operates: `"timeouts": { "commandMs": 900000 }` sets the per-command limit for host task/final checks (integer milliseconds, 1000–3600000; default 120000). A check exceeding it is killed with its whole process group and reported as a timeout, never retried. Raise it for suites that genuinely need more than two minutes (full Rails test runs with system tests); it is read from the file at plan display and at each check, and the proposal shows the value in effect as `check timeout` (`checksTimeoutMs` in the message details). Other keys under `timeouts` are inert.
 
@@ -37,10 +37,10 @@ Switch providers in one step with named profiles: complete sets of exact `planni
              "codex": {"planning": "openai/model-c", "coder": "openai/model-d", "quality": "anthropic/model-a", "security": "openai/model-c"}}}
 ```
 
-- `/delivery profile` (interactive) picks a profile; `/delivery profile <name>` switches directly; `/delivery profile list|save <name>|delete <name>` manage them. `/delivery setup` offers to save the chosen routes as a profile.
-- `/delivery` argument completion lists the subcommands, and `/delivery profile` lists `list`, `save`, `delete` plus existing profile names with the active one marked. Completion only fills the prompt from `delivery.json`; it saves nothing and launches nothing.
+- `/delivery profile` (interactive) picks a profile; `/delivery profile <name>` switches directly; `/delivery profile list|save <name>|delete <name>` manage them; `/delivery profile fallback` manages the [limit fallback](#limit-fallback) list. `/delivery setup` offers to save the chosen routes as a profile.
+- `/delivery` argument completion lists the subcommands, and `/delivery profile` lists `list`, `save`, `delete`, `suggest`, `fallback` plus existing profile names with the active one marked. Completion only fills the prompt from `delivery.json`; it saves nothing and launches nothing.
 - A switch validates every route against the installed catalog, asks for native provider consent, rewrites only `routes`, and reselects the planning model if delivery is on. Route changes (profile switch, `/delivery setup`, `delivery_configure`) are allowed in `planning`, `complete`, `stopped` and a settled `blocked` run (e.g. a provider 429) with no owned worker, launch or pending host check; otherwise the error names the blocker and the way out (`/delivery stop`, then `/delivery resume`). A blocked run keeps its stage: bounded recovery still requires its original routes, while a continuation proposal binds the new ones. `profile list`, `save` and `delete` never change active routes and work at any time.
-- A profile is an explicit user choice, not a fallback: no automatic selection, escalation or substitution. `delivery_configure` lists profile names under `active.profiles`, the matching `active.activeProfile` and its `active.coderTiers`.
+- A profile is an explicit user choice: no automatic selection, escalation or substitution. A run moves to another profile on its own only through the [limit fallback](#limit-fallback) list the user confirmed. `delivery_configure` lists profile names under `active.profiles`, the matching `active.activeProfile` and its `active.coderTiers`.
 
 ## Coder tiers by plan risk
 
@@ -50,9 +50,26 @@ A profile's `coder` may be one model or `{"low", "medium", "high"}` tiers. The o
 - **Risk.** A tiered active profile requires `risk` (`low|medium|high`) and `riskReason` (1–500 characters, untrusted display text) on leader plans; otherwise the plan is refused with that diagnostic. Without tiers they are optional and informational. **Floor:** `security: true`, a `sensitive` task or a sensitive path hint forces at least `high`, using the existing detection; the effective level is the higher of the declared level and the floor, and the proposal names the signal when code raised it.
 - **Consent.** Switching to a profile (`/delivery profile <name>`, setup activation) shows every exact model in its native `Delivery provider consent` dialog, including all coder tiers, and validates every one against the catalog. That is the only consent: runs open no dialog.
 - **Proposal block.** `profileSelection` records `profile`, `coderTier`, declared/effective risk, `floorReason`, `riskReason`, `decision`, `providers` and `plannedWith` (the session model when the plan was submitted, else the planning route); it is kept in run state and appears in `delivery_status`. The proposal shows `Profile: <name> · coder tier <level>`.
-- **Immutability.** Approved routes never change. Execution recomputes the run routes and refuses (`Configured routes changed`) if the profile or routes were edited after display. There is no fallback, substitution or escalation; a failed route blocks as before. Internal same-scope continuations (corrections, final-check fixes, evidence recovery) keep the run's tier.
+- **Immutability.** Approved routes never change. Execution recomputes the run routes and refuses (`Configured routes changed`) if the profile or routes were edited after display. There is no fallback, substitution or escalation; a failed route blocks as before. The one exception is [limit fallback](#limit-fallback), which the user configures and consents to in advance. Internal same-scope continuations (corrections, final-check fixes, evidence recovery) keep the run's tier.
 - **Retired.** The earlier risk-to-profile mapping (`profileSelection`) and remembered per-profile consent (`profileConsents`) are inactive: `delivery_configure` lists them under `inactiveSettings`, and `/delivery profile assisted|manual|keep|forget` explain the replacement. Those words stay reserved profile names.
-- Not provided: routing by subscription limits or usage, cost optimisation, a classifier model, automatic escalation or provider switching.
+- Not provided: routing by subscription limits or usage, cost optimisation, a classifier model, automatic escalation, or provider switching outside the configured limit fallback.
+
+## Limit fallback
+
+A worker that hits its provider's usage limit normally fails and blocks the run. With a limit fallback list, the run continues on another of your profiles instead.
+
+```json
+{"limitFallback": {"profiles": ["codex", "ollama"], "consent": {"codex": "<sha256>", "ollama": "<sha256>"}}}
+```
+
+- **Opt-in. Without a list a usage limit blocks the run** exactly as any other failed route.
+- **Setting it.** `/delivery profile fallback <name> [<name> ...]` saves the profiles in that order; `/delivery profile fallback` shows the list and why any profile is currently skipped; `/delivery profile fallback off` clears it. `delivery_configure` reports the names under `active.limitFallback`.
+- **Consent.** Saving requires a UI: the native consent dialog names every exact model of the listed profiles (all coder tiers) and their providers, because task context will be sent to them without another question. The recorded consent is a digest of each profile's content, so a profile edited after that consent is skipped until you confirm the list again. A list saved earlier keeps working in headless operation.
+- **Trigger: only a provider usage limit.** The failure text of a closed worker must start with HTTP 429 or name a usage limit, rate limit or exhausted quota. Timeouts, invalid or missing output, refusals, other HTTP statuses, a stopped worker and a worker whose closure is not proven still block for diagnosis. Limits are not predicted and subscription plans are not read.
+- **What happens.** Same run, same stage: the interrupted coder, quality or security worker is launched again with fresh context on the next usable profile. The whole run moves to that profile (coder, quality, security; a tiered coder uses the tier of the plan's effective risk). Completed tasks, accepted coding, check receipts and commits are kept; a limited reviewer re-runs only the review. A new coder is told that its predecessor was interrupted and to inspect the working tree first; paths the interrupted coder changed stay attributed to the task.
+- **What never changes.** Active `routes` and the planning model never change, so the next plan starts on your active profile again. No profile is switched, saved or edited.
+- **Bounds.** Each listed profile is used at most once per plan, including its same-scope continuations. The active profile, a profile already used, an unusable profile and a profile that would launch the same limited model for that stage are skipped. When no profile is left the run blocks and the reason names the profiles tried and skipped. A fallback does not consume the correction or auto-continuation budget.
+- **Visibility.** Each fallback is displayed (`Provider limit on <model> (<stage>, task n/m). Continuing run ... on profile "<name>"`), journaled, listed in `delivery_status` under `Limit fallbacks`, and shown on continuation proposals as `Profile: <name> (limit fallback from <previous>)`.
 
 ## Suggested profile templates
 

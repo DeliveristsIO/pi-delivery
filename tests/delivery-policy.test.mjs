@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {PLAN_SCHEMA,SCHEMAS,validate,validatePlan,validateReport,validateRoutes,isApproval,assertUnchanged,assertCoderChanges,effectiveRisk} from '../extensions/delivery/policy.mjs';
+import {PLAN_SCHEMA,SCHEMAS,validate,validatePlan,validateReport,validateRoutes,isApproval,assertUnchanged,assertCoderChanges,effectiveRisk,isProviderLimit} from '../extensions/delivery/policy.mjs';
 const task={title:'One',instructions:'Implement',files:['a'],acceptance:['Works'],checks:['node --test']};
 const plan=()=>({mode:'implementation',title:'Change',tasks:[structuredClone(task)],checks:['node --test'],security:false});
 test('schema/runtime agree and removed engine fields are rejected, not silently ignored',()=>{
@@ -74,4 +74,25 @@ test('effective risk is the declared level raised, never lowered, by the code fl
  assert.equal(effectiveRisk(sensitive).effective,'high');assert.match(effectiveRisk(sensitive).floorReason,/task marked sensitive: One/);
  assert.deepEqual(effectiveRisk({...security,risk:'high'}),{declared:'high',effective:'high',floorReason:null});
  assert.equal(effectiveRisk({...base,security:true}).effective,'high');
+});
+
+// Limit fallback: only a provider usage-limit failure of a closed worker counts.
+const worker=text=>`Native worker 1f612d4b-c5e1 failed: ${text}. Inspect native evidence; no retry launched.`;
+test('provider usage limits are recognised from the closed worker failure text',()=>{
+ // Observed 2026-12-17 (ollama-cloud, session usage limit).
+ assert.equal(isProviderLimit(worker('429: {"message":"you (kind_hopper_774) have reached your session usage limit, upgrade for higher limits: https://ollama.com/upgrade or add usage credits","type":"api_error","param":null,"code":null}\nRequired structured output was not produced: /tmp/x/output.json')),true);
+ // Representative provider API error shapes (not captured from live runs).
+ for(const text of ['429 {"type":"error","error":{"type":"rate_limit_error","message":"This request would exceed your organization rate limit"}}',
+  'Error: 429 Too Many Requests','429 You exceeded your current quota, please check your plan and billing details. {"code":"insufficient_quota"}',
+  '{"error":{"code":429,"message":"Resource has been exhausted (e.g. check quota).","status":"RESOURCE_EXHAUSTED"}}',
+  "You've hit your usage limit. Upgrade to Pro or try again in 3 hours."])assert.equal(isProviderLimit(worker(text)),true,text);
+});
+test('other worker failures are never treated as a usage limit',()=>{
+ for(const text of ['Missing structured_output call; this step has outputSchema and must finish by calling structured_output.',
+  'runner did not close successfully','500 Internal Server Error','503 {"type":"overloaded_error","message":"Overloaded"}','Request timed out after 600000 ms',
+  '401 {"error":{"message":"invalid x-api-key"}}','400 {"error":{"message":"prompt is too long: 1429 tokens over the limit"}}',
+  'Model refused the request','Tool bash failed: exit 1'])assert.equal(isProviderLimit(worker(text)),false,text);
+ // Text after the provider error line (worker output, paths) is never consulted.
+ assert.equal(isProviderLimit(worker('500 Internal Server Error\nlog: test rate limit throttle returned 429 for the usage limit spec')),false);
+ for(const value of [undefined,null,'',42,'429 without the worker prefix'])assert.equal(isProviderLimit(value),false);
 });

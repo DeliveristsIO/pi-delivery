@@ -336,7 +336,7 @@ test('delivery argument completion offers subcommands and existing profile names
  const values=prefix=>(h.commands.delivery.getArgumentCompletions(prefix) || []).map(item=>item.value);
  assert.deepEqual(values(''),['on','off','status','approve','stop','resume','setup','profile']);
  assert.deepEqual(values('pr'),['profile']);
- assert.deepEqual(values('profile '),['profile list','profile save','profile delete','profile suggest','profile alpha','profile beta']);
+ assert.deepEqual(values('profile '),['profile list','profile save','profile delete','profile suggest','profile fallback','profile alpha','profile beta']);
  assert.deepEqual(values('profile b'),['profile beta']);
  const [active]=h.commands.delivery.getArgumentCompletions('profile al');
  assert.equal(active.value,'profile alpha');assert.match(active.description,/active profile/i);
@@ -1258,4 +1258,133 @@ test('coder tiers: replanning a blocked run compares routes against the fresh se
  await h.invoke('delivery_plan',risky('low',{title:'Remaining work'}));
  const s=h.state();assert.notEqual(s.run,blocked.run);assert.equal(s.superseded.run,blocked.run);
  assert.deepEqual(s.routes,{...selBase,coder:'test/quality'});assert.equal(s.profileSelection.coderTier,'low');
+});
+
+// Limit fallback: a worker closed on a provider usage limit continues the same run on the next
+// profile of the user's consented list. Nothing else falls back.
+import {saveLimitFallback} from '../extensions/delivery/setup.mjs';
+const backup={planning:'test/planning',coder:'test/security',quality:'test/coder',security:'test/quality'};
+const third={planning:'test/planning',coder:'test/quality',quality:'test/security',security:'test/coder'};
+const limitError=active=>Object.assign(new Error(`Native worker ${active.id} failed: 429: {"message":"you have reached your session usage limit","type":"api_error"}. Inspect native evidence; no retry launched.`),{closed:true,nativeState:'failed'});
+// fail: predicate on the launched worker; each matching launch fails once with `error`.
+const limitHarness=({list=['backup'],profiles={main:selBase,backup,third},fail=()=>false,error=limitError,...opts}={})=>{
+ const failed=new Set();
+ const h=selectionHarness({selection:null,profiles,readOutcome:active=>{if(fail(active) && !failed.has(active.id)){failed.add(active.id);throw error(active);}return approved;},...opts});
+ if(list)h.store.config=saveLimitFallback(h.store.config,list);
+ return h;
+};
+const launch=async(h,p=plan())=>{await begin(h);await h.invoke('delivery_plan',p);await h.input('Approved');await h.invoke('delivery_execute');return h.wait();};
+const spawned=h=>h.calls.filter(c=>c.method==='spawn').map(c=>[c.params.agent,c.params.model]);
+test('limit fallback: a limited coder continues the same run on the next consented profile',async()=>{
+ const h=limitHarness({fail:a=>a.stage==='coder' && a.model==='test/coder'});const p=plan();p.security=true;
+ const s=await launch(h,p);assert.equal(s.stage,'complete',s.reason);
+ assert.deepEqual(spawned(h),[['delivery-coder','test/coder'],['delivery-coder','test/security'],['delivery-reviewer','test/coder'],['delivery-security','test/quality']]);
+ assert.deepEqual(s.routes,backup);assert.deepEqual(h.store.config.routes,selBase,'active routes are never rewritten');
+ assert.equal(s.limitFallbacks.length,1);const [f]=s.limitFallbacks;
+ assert.deepEqual({profile:f.profile,from:f.from,stage:f.stage,task:f.task,model:f.model,worker:f.worker},{profile:'backup',from:'main',stage:'coder',task:0,model:'test/coder',worker:'run-1'});
+ assert.equal(s.profileSelection.limitFallback,'backup');assert.equal(s.autoContinuations ?? 0,0);
+ const briefs=h.calls.filter(c=>c.method==='spawn').map(c=>c.params.task);
+ assert.doesNotMatch(briefs[0],/interrupted by a provider usage limit/);assert.match(briefs[1],/previous coder worker for this task was interrupted by a provider usage limit/);
+ assert.match(briefs[1],/Inspect the working tree first/);assert.doesNotMatch(briefs[2],/interrupted by a provider usage limit/);
+ assert.match(h.say(),/Provider limit on test\/coder \(coder, task 1\/1\)\. Continuing run \S+ on profile "backup" \(fallback 1\/1\)\. Context goes to: test\./);
+ assert.match((await h.invoke('delivery_status')).content[0].text,/Limit fallbacks: coder test\/coder → profile "backup"/);
+ assert.equal(h.modelSets.length,1,'the planning model is never reselected');assert.equal(h.dialogs.length,0);
+});
+test('limit fallback: a limited reviewer re-runs only the review; accepted coding and checks are kept',async()=>{
+ const h=limitHarness({fail:a=>a.stage==='quality' && a.model==='test/quality'});
+ const s=await launch(h);assert.equal(s.stage,'complete',s.reason);
+ assert.deepEqual(spawned(h),[['delivery-coder','test/coder'],['delivery-reviewer','test/quality'],['delivery-reviewer','test/coder']]);
+ assert.deepEqual(s.checks.map(c=>c.command),['task-one','final']);assert.equal(s.limitFallbacks[0].stage,'quality');
+ const sec=limitHarness({fail:a=>a.stage==='security' && a.model==='test/security'});const p=plan();p.security=true;
+ const t=await launch(sec,p);assert.equal(t.stage,'complete',t.reason);
+ assert.deepEqual(spawned(sec),[['delivery-coder','test/coder'],['delivery-reviewer','test/quality'],['delivery-security','test/security'],['delivery-security','test/quality']]);
+});
+test('limit fallback: without a configured list a usage limit blocks exactly as before',async()=>{
+ const h=limitHarness({list:null,fail:a=>a.stage==='coder'});
+ const s=await launch(h);assert.equal(s.stage,'blocked');assert.match(s.reason,/^Native worker run-1 failed: 429/);assert.doesNotMatch(s.reason,/fallback/i);
+ assert.equal(h.spawns(),1);assert.equal(s.active,null);assert.equal(s.limitFallbacks,undefined);assert.deepEqual(s.routes,selBase);
+});
+test('limit fallback: a failure that is not a usage limit still blocks for diagnosis',async()=>{
+ for(const text of ['500 Internal Server Error','Missing structured_output call; this step has outputSchema and must finish by calling structured_output.','runner did not close successfully']){
+  const h=limitHarness({fail:a=>a.stage==='coder',error:a=>Object.assign(new Error(`Native worker ${a.id} failed: ${text}. Inspect native evidence; no retry launched.`),{closed:true,nativeState:'failed'})});
+  const s=await launch(h);assert.equal(s.stage,'blocked',text);assert.equal(h.spawns(),1,text);assert.equal(s.limitFallbacks,undefined);assert.deepEqual(s.routes,selBase);
+ }
+ // A stopped worker and an unclosed failure are not eligible either.
+ const stopped=limitHarness({fail:a=>a.stage==='coder',error:a=>Object.assign(limitError(a),{nativeState:'stopped'})});
+ assert.equal((await launch(stopped)).stage,'stopped');assert.equal(stopped.spawns(),1);
+ const open=limitHarness({fail:a=>a.stage==='coder',error:a=>new Error(limitError(a).message)});
+ const o=await launch(open);assert.equal(o.stage,'blocked');assert.equal(open.spawns(),1);assert.equal(o.active.id,'run-1','an unclosed worker stays retained');
+});
+test('limit fallback: each profile is used once; an exhausted list blocks and names what was tried',async()=>{
+ const h=limitHarness({list:['backup','third'],fail:a=>a.stage==='coder'});
+ const s=await launch(h);assert.equal(s.stage,'blocked');
+ assert.deepEqual(spawned(h),[['delivery-coder','test/coder'],['delivery-coder','test/security'],['delivery-coder','test/quality']]);
+ assert.deepEqual(s.limitFallbacks.map(f=>[f.from,f.profile]),[['main','backup'],['backup','third']]);assert.deepEqual(s.routes,third);
+ assert.match(s.reason,/^Native worker run-3 failed: 429/);assert.match(s.reason,/Limit fallback exhausted: tried backup, third\./);assert.equal(s.active,null);
+ assert.match(h.say(),/on profile "third" \(fallback 2\/2\)/);
+ // A reviewer limited after the list is used up keeps its retained-worker block, with the limit named.
+ const r=limitHarness({fail:a=>a.stage==='quality'});const blocked=await launch(r);
+ assert.equal(blocked.stage,'blocked');assert.deepEqual(blocked.limitFallbacks.map(f=>f.profile),['backup']);assert.equal(r.spawns(),3);
+ assert.match(blocked.reason,/Retain exact worker.*provider usage limit\. Limit fallback exhausted: tried backup\./);
+});
+test('limit fallback: unusable profiles are skipped with a reason and the active profile is never its own fallback',async()=>{
+ const h=limitHarness({list:['main','backup','third'],fail:a=>a.stage==='coder' && a.model==='test/coder'});
+ await begin(h);h.store.config.profiles.backup={...backup,quality:'test/planning'};
+ await h.invoke('delivery_plan',plan());await h.input('Approved');await h.invoke('delivery_execute');const s=await h.wait();
+ assert.equal(s.stage,'complete',s.reason);assert.deepEqual(s.limitFallbacks.map(f=>f.profile),['third']);
+ assert.match(h.say(),/Skipped: backup \(edited after consent; confirm the list again with \/delivery profile fallback\)/);
+ assert.match(h.say(),/on profile "third" \(fallback 1\/1\)/);
+ // A fallback profile that would launch the same limited model for this stage is skipped.
+ const same=limitHarness({profiles:{main:selBase,backup:{...backup,coder:'test/coder'}},fail:a=>a.stage==='coder'});
+ const t=await launch(same);assert.equal(t.stage,'blocked');assert.equal(same.spawns(),1);
+ assert.match(t.reason,/Limit fallback exhausted: tried none; skipped backup \(same limited model test\/coder for coder\)\./);
+});
+test('limit fallback: coder tiers follow the plan risk on the fallback profile and continuations stay on it',async()=>{
+ const tieredBackup={...backup,coder:{low:'test/planning',medium:'test/security',high:'test/security'}};
+ const finding={status:'changes_requested',summary:'Bug',findings:['high: a:1 fix bug']};let reviews=0,limited=false;
+ const h=selectionHarness({selection:null,profiles:{main:selBase,backup:tieredBackup},approval:null,autoApprove:true,overrides:{autoContinue:true},
+  readOutcome:active=>{if(active.stage==='coder' && !limited){limited=true;throw limitError(active);}return active.stage==='quality' && reviews++<3?finding:approved;}});
+ h.store.config=saveLimitFallback(h.store.config,['backup']);await begin(h);
+ await h.invoke('delivery_plan',risky('low'));
+ const s=await settle(h,s=>s?.stage==='complete');
+ assert.equal(s.autoContinuations,1);assert.equal(s.routes.coder,'test/planning');assert.equal(s.routes.quality,'test/coder');
+ assert.deepEqual(s.limitFallbacks.map(f=>f.profile),['backup'],'the continuation inherits the fallbacks already used');
+ assert.equal(spawned(h).filter(([agent,model])=>agent==='delivery-coder' && model==='test/coder').length,1,'only the limited launch used the original coder');
+ assert.match(h.say(),/Profile: backup \(limit fallback from main; effective risk low\)/);
+});
+test('limit fallback: the list is saved only through the native consent dialog and can be shown and cleared',async()=>{
+ const h=limitHarness({list:null});await begin(h);
+ await h.commands.delivery.handler('profile fallback',h.ctx);assert.match(h.say(),/Limit fallback: off\./);
+ await h.commands.delivery.handler('profile fallback backup third',h.ctx);
+ assert.equal(h.dialogs.length,1);assert.equal(h.dialogs[0].title,'Delivery provider consent');
+ assert.match(h.dialogs[0].body,/when a worker hits a provider usage limit/);assert.match(h.dialogs[0].body,/order: backup, third/);
+ assert.match(h.dialogs[0].body,/providers: test/);assert.match(h.dialogs[0].body,/"backup":\{"planning":"test\/planning","coder":"test\/security"/);
+ assert.deepEqual(h.store.config.limitFallback.profiles,['backup','third']);assert.deepEqual(Object.keys(h.store.config.limitFallback.consent),['backup','third']);
+ assert.deepEqual(h.store.config.routes,selBase);assert.match(h.say(),/Limit fallback saved: backup, third\./);
+ await h.commands.delivery.handler('profile list',h.ctx);assert.match(h.say(),/Limit fallback: backup, third/);
+ h.store.config.profiles.third={...third,security:'test/planning'};
+ await h.commands.delivery.handler('profile fallback',h.ctx);assert.match(h.say(),/Limit fallback: backup, third \(skipped: third: edited after consent/);
+ await h.commands.delivery.handler('profile fallback off',h.ctx);
+ assert.equal(Object.hasOwn(h.store.config,'limitFallback'),false);assert.equal(h.dialogs.length,1,'clearing needs no consent');assert.match(h.say(),/Limit fallback cleared\./);
+});
+test('limit fallback: a declined dialog, a missing UI, an unknown profile or a model outside the catalog saves nothing',async()=>{
+ const declined=limitHarness({list:null,confirm:false});await begin(declined);
+ await assert.rejects(declined.commands.delivery.handler('profile fallback backup',declined.ctx),/Limit fallback requires native confirmation/);
+ const headless=limitHarness({list:null,hasUI:false});await begin(headless);
+ await assert.rejects(headless.commands.delivery.handler('profile fallback backup',headless.ctx),/Limit fallback requires native confirmation/);
+ const h=limitHarness({list:null,profiles:{main:selBase,backup,broken:{...backup,quality:'other/gone'}}});await begin(h);
+ await assert.rejects(h.commands.delivery.handler('profile fallback ghost',h.ctx),/Unknown profile "ghost"/);
+ await assert.rejects(h.commands.delivery.handler('profile fallback broken',h.ctx),/Missing\/unavailable exact model route: other\/gone in profile "broken"/);
+ await assert.rejects(h.commands.delivery.handler('profile fallback backup backup',h.ctx),/listed more than once/);
+ for(const x of [declined,headless,h])assert.equal(Object.hasOwn(x.store.config,'limitFallback'),false);
+ assert.equal(h.dialogs.length,0);
+ // A list saved earlier keeps working without a UI.
+ const saved=limitHarness({hasUI:false,approval:null,autoApprove:true,fail:a=>a.stage==='coder' && a.model==='test/coder'});await begin(saved);
+ await saved.invoke('delivery_plan',plan());const s=await settle(saved,s=>['complete','blocked'].includes(s?.stage));
+ assert.equal(s.stage,'complete',s.reason);assert.deepEqual(s.limitFallbacks.map(f=>f.profile),['backup']);
+});
+test('limit fallback: completion offers the subcommand and delivery_configure reports the list',async()=>{
+ const h=limitHarness({list:['backup']});await begin(h);
+ const offered=h.commands.delivery.getArgumentCompletions('profile f').map(item=>item.value);assert.ok(offered.includes('profile fallback'));
+ const report=JSON.parse((await h.invoke('delivery_configure',{})).content[0].text);assert.deepEqual(report.active.limitFallback,['backup']);
 });

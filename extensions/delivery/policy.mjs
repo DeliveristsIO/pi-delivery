@@ -155,3 +155,16 @@ export function exactModelEvidence(step,model) {
   if(step.attemptedModels===undefined)return true;
   return Array.isArray(step.attemptedModels) && step.attemptedModels.length>0 && step.attemptedModels.every(m=>m===model);
 }
+
+// Limit fallback trigger. Only the provider error line of a closed worker failure is read
+// ("Native worker <id> failed: <provider error>"): HTTP 429, or a provider payload naming a
+// usage limit, rate limit or exhausted quota. Another HTTP status is never a limit, and
+// later lines (worker output, paths) are never consulted. Unrecognised text is not a limit.
+const LIMIT_WORDS=/rate_limit_error|RESOURCE_EXHAUSTED|insufficient_quota|usage limit|rate limit|too many requests|exceeded your current quota|quota exceeded/i;
+export function isProviderLimit(message) {
+  const match=typeof message==='string' && /^Native worker \S+ failed: (.*)/.exec(message);
+  if(!match)return false;
+  const error=match[1].slice(0,600).replace(/^(Error:|HTTP)\s*/i,'');
+  const status=/^(\d{3})\b/.exec(error);
+  return status?status[1]==='429':LIMIT_WORDS.test(error);
+}

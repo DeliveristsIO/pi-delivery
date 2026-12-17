@@ -20,7 +20,7 @@ test('versioned IDs stay intact and labels expose registry data without rankings
 test('configuration inspection separates effective defaults from ignored fields without exposing their values',async()=>{
  const {configurationReport}=await import('../extensions/delivery/setup.mjs');
  const report=configurationReport({version:1,routes:{planning:'p/plan',spec:'p/old'},repos:['/private'],profiles:{secret:'private'},extra:1,timeouts:{coder:42}});
- assert.deepEqual(report.active,{routes:{planning:'p/plan'},profiles:[],activeProfile:null,coderTiers:null,approval:'autonomous',commit:true,timeouts:{commandMs:120000}});
+ assert.deepEqual(report.active,{routes:{planning:'p/plan'},profiles:[],activeProfile:null,coderTiers:null,limitFallback:null,approval:'autonomous',commit:true,timeouts:{commandMs:120000}});
  assert.deepEqual(report.inactiveSettings.map(s=>s.path),['routes.spec','repos','extra','timeouts.coder']);
  assert.doesNotMatch(JSON.stringify(report),/private|p\/old/);
 });
@@ -92,4 +92,37 @@ test('route request text carries roles, current routes, bounded catalog facts an
   const many=Array.from({length:2000},(_,i)=>`prov/model-${i} · ctx 128k / out 8k · reasoning · text · price unknown/unpriced`);
   const big=routeRequestText({roles:['planning'],labels:many});
   assert.ok(big.length<ROUTE_REQUEST_CATALOG_LIMIT+3000);assert.match(big,/of 2000 models; call delivery_configure without arguments for the full list/);
+});
+
+// Limit fallback list: ordered profile names plus a consent digest of each profile's content.
+test('limit fallback list is saved with a consent digest per profile and can be cleared',async()=>{
+ const {saveLimitFallback,limitFallbackCandidates,profileDigest,configurationReport,saveProfile,RESERVED_PROFILE_NAMES}=await import('../extensions/delivery/setup.mjs');
+ const other={...selRoutes,coder:'test/other-coder'},tiered={...selRoutes,coder:{low:'test/a',medium:'test/b',high:'test/c'}};
+ const base={version:1,routes:selRoutes,profiles:{main:selRoutes,other,tiered}};
+ const saved=saveLimitFallback(base,['other','tiered']);
+ assert.deepEqual(saved.limitFallback.profiles,['other','tiered']);
+ assert.deepEqual(saved.limitFallback.consent,{other:profileDigest(other),tiered:profileDigest(tiered)});
+ assert.match(saved.limitFallback.consent.other,/^[0-9a-f]{64}$/);assert.notEqual(profileDigest(other),profileDigest(tiered));
+ assert.deepEqual(base.limitFallback,undefined,'input configuration is not mutated');
+ for(const [names,pattern] of [[['ghost'],/Unknown profile "ghost"/],[['other','other'],/listed more than once/],[[],/at least one profile/],['other',/at least one profile/]])assert.throws(()=>saveLimitFallback(base,names),pattern);
+ assert.equal(Object.hasOwn(saveLimitFallback(saved,null),'limitFallback'),false);
+ assert.ok(RESERVED_PROFILE_NAMES.includes('fallback'));assert.throws(()=>saveProfile(base,'fallback',selRoutes),/reserved/);
+ const report=configurationReport(saved);
+ assert.deepEqual(report.active.limitFallback,['other','tiered']);assert.ok(!report.inactiveSettings.some(s=>s.path==='limitFallback'));
+ assert.equal(configurationReport(base).active.limitFallback,null);
+ const catalog=['a/p','a/c','a/q','a/s','test/other-coder','test/a','test/b','test/c'];
+ assert.deepEqual(limitFallbackCandidates(saved,catalog),[{name:'other',usable:true},{name:'tiered',usable:true}]);
+ assert.deepEqual(limitFallbackCandidates(base,catalog),[]);
+});
+test('limit fallback candidates are skipped with a reason when edited after consent, missing or not in the catalog',async()=>{
+ const {saveLimitFallback,limitFallbackCandidates}=await import('../extensions/delivery/setup.mjs');
+ const other={...selRoutes,coder:'test/other-coder'},third={...selRoutes,quality:'test/third-quality'};
+ const saved=saveLimitFallback({version:1,routes:selRoutes,profiles:{main:selRoutes,other,third,gone:{...selRoutes,security:'test/gone-security'}}},['other','third','gone']);
+ const edited={...saved,profiles:{main:selRoutes,other:{...other,coder:'test/swapped'},third}};
+ const catalog=['a/p','a/c','a/q','a/s','test/other-coder','test/swapped'];
+ assert.deepEqual(limitFallbackCandidates(edited,catalog),[
+  {name:'other',usable:false,reason:'edited after consent; confirm the list again with /delivery profile fallback'},
+  {name:'third',usable:false,reason:'model not in catalog: test/third-quality'},
+  {name:'gone',usable:false,reason:'profile no longer exists'}]);
+ for(const broken of [{profiles:'other'},{profiles:['other']},{profiles:['other'],consent:[]},'other',null])assert.deepEqual(limitFallbackCandidates({...saved,limitFallback:broken},catalog).filter(c=>c.usable),[]);
 });

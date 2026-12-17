@@ -1,3 +1,4 @@
+import {createHash} from 'node:crypto';
 import {RISK_LEVELS} from './policy.mjs';
 export const ROLE_HELP = {
   planning: 'researches the repository, discusses designs and writes the plan; no implementation',
@@ -32,7 +33,7 @@ export function configurationReport(config) {
   const inactiveSettings=[];
   const ignored=path=>inactiveSettings.push({path,reason:'Retained in configuration; not used by the coordinator.'});
   for(const role of Object.keys(config.routes || {}))if(!roles.includes(role))ignored(`routes.${role}`);
-  for(const key of Object.keys(config))if(!['version','routes','approval','commit','timeouts','profiles'].includes(key))ignored(key);
+  for(const key of Object.keys(config))if(!['version','routes','approval','commit','timeouts','profiles','limitFallback'].includes(key))ignored(key);
   for(const key of Object.keys(config.timeouts || {}))if(key!=='commandMs')ignored(`timeouts.${key}`);
   return {
     active:{
@@ -40,6 +41,7 @@ export function configurationReport(config) {
       profiles:profileNames(config),
       activeProfile:activeProfile(config),
       coderTiers:(()=>{const name=activeProfile(config);return name?profileTiers(config,name):null;})(),
+      limitFallback:limitFallbackNames(config).length?limitFallbackNames(config):null,
       approval:config.approval==='manual'?'manual':'autonomous',
       commit:config.commit!==false,
       timeouts:{commandMs:commandTimeout(config)},
@@ -57,7 +59,7 @@ export function profileNames(config) {
   return profiles && typeof profiles==='object' && !Array.isArray(profiles) ? Object.keys(profiles).filter(name=>PROFILE_NAME.test(name) && PROFILE_ROLES.every(role=>validRole(role,profiles[name]?.[role]))) : [];
 }
 // Words the /delivery profile command interprets itself; new profiles cannot take them.
-export const RESERVED_PROFILE_NAMES=['assisted','manual','keep','list','save','delete','suggest','forget'];
+export const RESERVED_PROFILE_NAMES=['assisted','manual','keep','list','save','delete','suggest','forget','fallback'];
 export function checkProfileName(name) {
   if(typeof name!=='string' || !PROFILE_NAME.test(name) || name==='__proto__')throw new Error('Profile name must be 1-40 characters: letters, digits, dot, underscore or dash.');
   if(RESERVED_PROFILE_NAMES.includes(name))throw new Error(`Profile name "${name}" is reserved for /delivery profile subcommands (${RESERVED_PROFILE_NAMES.join(', ')}).`);
@@ -131,4 +133,34 @@ export function routeRequestText({routes={},roles,labels,offered=0}) {
     `Session catalog (${shown} of ${labels.length} models${shown<labels.length?'; call delivery_configure without arguments for the full list':''}):`,catalog.trimEnd(),
     'Rules: pick one exact provider/model ID from this catalog per requested role. Justify each choice briefly using only the catalog facts shown (context/output limits, input support, reasoning setting, catalog price or unknown); never infer quality, speed or price from a name, and say the choice is a suggestion, not a measurement. Name the providers that would receive task context (remote providers, including Ollama Cloud). Then call delivery_configure with {"routes":{...}} for the requested roles; the user confirms or declines in a native dialog. Do not retry with other models after a decline unless the user asks.',
   ].join('\n');
+}
+
+// Limit fallback: an ordered list of profiles a run may continue on when a worker fails on a
+// provider usage limit. The user confirms the list in the native consent dialog; the digest of
+// each profile's content at that moment is the recorded consent, so a profile edited later is
+// skipped until the list is confirmed again. Nothing here selects a model on its own.
+export const profileDigest=profile=>createHash('sha256').update(JSON.stringify(PROFILE_ROLES.map(role=>[role,typeof profile?.[role]==='string'?profile[role]:RISK_LEVELS.map(level=>profile?.[role]?.[level]??null)]))).digest('hex');
+export function limitFallbackNames(config) {
+  const list=config?.limitFallback?.profiles;
+  return Array.isArray(list)?list.filter(name=>typeof name==='string' && PROFILE_NAME.test(name)):[];
+}
+// names: a non-empty array of existing profile names in fallback order, or null to clear the list.
+export function saveLimitFallback(config,names) {
+  if(names===null){const {limitFallback:_removed,...rest}=config;return rest;}
+  if(!Array.isArray(names) || !names.length)throw new Error('Limit fallback needs at least one profile: /delivery profile fallback <name> [<name> ...], or /delivery profile fallback off.');
+  const known=profileNames(config);
+  for(const name of names)if(!known.includes(name))throw new Error(`Unknown profile "${name}". Known: ${known.join(', ')||'none'}.`);
+  if(new Set(names).size!==names.length)throw new Error('Limit fallback profile listed more than once.');
+  return {...config,limitFallback:{profiles:[...names],consent:Object.fromEntries(names.map(name=>[name,profileDigest(config.profiles[name])]))}};
+}
+// Every listed profile in order, each usable or skipped with the reason shown to the user.
+export function limitFallbackCandidates(config,catalog) {
+  const consent=isPlain(config?.limitFallback?.consent)?config.limitFallback.consent:{},known=profileNames(config);
+  return limitFallbackNames(config).map(name=>{
+    const skip=reason=>({name,usable:false,reason});
+    if(!known.includes(name))return skip('profile no longer exists');
+    if(consent[name]!==profileDigest(config.profiles[name]))return skip('edited after consent; confirm the list again with /delivery profile fallback');
+    const missing=profileModelIds(config.profiles[name]).filter(model=>!catalog.includes(model));
+    return missing.length?skip(`model not in catalog: ${missing.join(', ')}`):{name,usable:true};
+  });
 }
