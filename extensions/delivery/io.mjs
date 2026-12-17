@@ -90,6 +90,8 @@ export function snapshot(root) {
   assertSafeFilters(root);
   const files=git(root,['ls-files','-z','--cached','--others','--exclude-standard']).split('\0').filter(Boolean);
   if(files.length>50000)throw new Error('Workspace exceeds 50000 files');
+  const largeRoots=loadConfig().largeWorkspaceRoots;
+  const limitMiB=Array.isArray(largeRoots) && largeRoots.includes(realpathSync(root)) ? 512 : 256;
   const result=Object.create(null);let bytes=0;
   const index=git(root,['ls-files','--stage','-z']);
   result['.git/index']=hash(index);
@@ -124,7 +126,8 @@ export function snapshot(root) {
       opaque(file,st);continue;
     }
     if(!st.isFile() || gitlinks.has(file))throw new Error(`Unsafe non-file entry or non-directory gitlink requires separate review: ${file}`);
-    bytes+=st.size;if(bytes>256*1024*1024)throw new Error('Workspace exceeds 256 MiB');
+    bytes+=st.size;if(bytes>limitMiB*1024*1024)throw new Error(`Workspace exceeds ${limitMiB} MiB`);
+    if(st.size>256*1024*1024)throw new Error(`File exceeds 256 MiB: ${file}`);
     result[file]=hash(Buffer.concat([Buffer.from(String(st.mode)+':'),readFileSync(path)]));
   }
   return result;
