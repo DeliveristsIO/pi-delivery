@@ -823,7 +823,7 @@ export function registerDelivery(pi,schemas=SCHEMAS,overrides={}) {
           if(fleet?.fleet?.totalActive!==0)throw new Error('Cannot replan while native workers are live or ownership is unknown.');
           if(closed || !state.enabled || state.active || state.pendingCheck || state.stopping!==stopping || state.session!==ctx.sessionManager.getSessionId())throw new Error('Replanning interrupted or ownership unresolved.');
           assertUnchanged(snapshot,d.snapshot(root));
-          if(JSON.stringify(routesFor(plan))!==JSON.stringify(routes))throw new Error('Routes changed during replanning.');
+          if(JSON.stringify(routesFor(plan,selection))!==JSON.stringify(routes))throw new Error('Routes changed during replanning.');
           superseded={run:state.run,title:state.plan?.title,task:state.task,reason:state.reason,previousPlan:state.plan};
           // Preserve the old evidence independently; fresh planning never upgrades
           // missing recovery metadata or inherits previous approvals.

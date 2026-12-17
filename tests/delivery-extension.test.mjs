@@ -1250,3 +1250,12 @@ test('coder tiers: a failed route blocks without substituting a model or changin
  await h.invoke('delivery_plan',risky('medium'));await h.input('Approved');await h.invoke('delivery_execute').catch(()=>{});
  const s=await h.wait();assert.equal(s.stage,'blocked');assert.deepEqual(s.routes,selBase);assert.deepEqual(h.store.config.routes,selBase);
 });
+test('coder tiers: replanning a blocked run compares routes against the fresh selection, not the superseded one',async()=>{
+ const finding={status:'changes_requested',summary:'Bug',findings:['high: a:1 fix bug']};
+ const h=tierHarness({reports:[approved,finding,approved,finding,approved,finding]});await begin(h);
+ await h.invoke('delivery_plan',risky('medium'));await h.input('Approved');await h.invoke('delivery_execute');
+ const blocked=await h.wait();assert.equal(blocked.stage,'blocked');assert.equal(blocked.active,null);assert.equal(blocked.profileSelection.coderTier,'medium');
+ await h.invoke('delivery_plan',risky('low',{title:'Remaining work'}));
+ const s=h.state();assert.notEqual(s.run,blocked.run);assert.equal(s.superseded.run,blocked.run);
+ assert.deepEqual(s.routes,{...selBase,coder:'test/quality'});assert.equal(s.profileSelection.coderTier,'low');
+});
