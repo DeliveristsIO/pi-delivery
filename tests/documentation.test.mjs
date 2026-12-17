@@ -144,31 +144,29 @@ test('headless operation is documented as opt-in, autonomous-only and waiting fo
  assert.ok(existsSync(resolve(root,'docs/spark/specs/2026-10-14-headless-operation-design.md')));
 });
 
-test('assisted profile selection is documented as per-run binding that never swaps the leader or active routes',()=>{
+test('provider profiles with coder tiers are documented: the user picks the provider, risk only picks the coder tier',()=>{
  const read=file=>readFileSync(resolve(root,file),'utf8');
  const config=read('docs/configuration.md'),readme=read('README.md'),security=read('SECURITY.md'),roadmap=read('docs/roadmap.md');
  const skill=read('skills/orchestrate-delivery/SKILL.md'),models=read('skills/select-task-model/SKILL.md');
- assert.match(config,/## Assisted profile selection/);assert.match(config,/leader \(planning\) model and the active routes in `delivery\.json` never change/);
- assert.match(config,/exact string `"assisted"`/);assert.match(config,/raise.*never lower|higher of the declared level and the floor/is);
- assert.match(config,/`quality` and `security` always come from the profile mapped to `high`/);assert.match(config,/native `Delivery provider consent` dialog/);
+ assert.match(config,/## Coder tiers by plan risk/);assert.match(config,/`planning`, `quality` and `security` always stay the active routes/);
+ assert.match(config,/higher of the declared level and the floor/);assert.match(config,/including all coder tiers/);assert.match(config,/runs open no dialog/);
  assert.match(config,/no fallback, substitution or escalation/i);assert.match(config,/Not provided: routing by subscription limits or usage/);
- assert.match(config,/`cloud`, `codex`, `balanced`, `claude`/);assert.match(config,/`plannedWith`/);assert.match(config,/fails? closed|Fail closed/i);
- assert.match(config,/`profileConsents\.<name>`/);assert.match(config,/Configured routes changed/);
- assert.match(readme,/Assisted profile selection \(opt-in\)/);assert.match(readme,/plan approval never replaces provider consent/);assert.match(readme,/planning stays on the active \(leader\) model/);
+ assert.match(config,/`plannedWith`/);assert.match(config,/Configured routes changed/);assert.match(config,/`profileSelection`\) and remembered per-profile consent \(`profileConsents`\) are inactive/);
+ assert.match(readme,/## Provider profiles and coder tiers/);assert.match(readme,/plan approval never replaces provider consent/);assert.match(readme,/Planning stays on the active \(leader\) model/);
  assert.match(security,/not a proposal, not approval and not provider consent/);assert.match(security,/never interpreted/);assert.match(security,/never changes the active routes, the leader model or profiles/);
- assert.match(roadmap,/opt-in per-run binding/);assert.match(roadmap,/Assisted Recovery.*not promised/s);
+ assert.match(roadmap,/Provider profiles with coder tiers are shipped/);assert.match(roadmap,/Assisted Recovery.*not promised/s);
  assert.match(skill,/Never switch profiles, edit routes or approve on the user's behalf/);assert.match(skill,/`risk`.*`riskReason`/s);
- assert.match(models,/automatic profile selection/);assert.match(models,/leader never switches profiles/);assert.match(models,/never the planning route/);
+ assert.match(models,/automatic profile selection/);assert.match(models,/leader never switches profiles/);
  for(const text of [config,readme,roadmap,skill,models])assert.doesNotMatch(text,/automatic (model )?routing is (supported|available|shipped)|escalates automatically|falls back to another (profile|provider)/i);
- // Removed: recommendation gate, selection dialog, profile keep and switching active routes by risk.
- for(const text of [config,readme,security,roadmap,skill,models])assert.doesNotMatch(text,/delivery profile keep|native selection dialog|pending recommendation|Remember provider consent|switches to it automatically/i);
+ // Removed: risk-to-profile mapping, recommendation gate, per-run profile binding and remembered consent.
+ for(const text of [readme,security,roadmap,skill,models])assert.doesNotMatch(text,/"mode": "assisted"|riskProfiles|delivery profile keep|native selection dialog|pending recommendation|Remember provider consent|reviewProfile|runProfile/i);
 });
 
 test('suggested profile templates are documented as availability-filtered suggestions without credential access',()=>{
  const read=file=>readFileSync(resolve(root,file),'utf8');
  const config=read('docs/configuration.md'),readme=read('README.md'),security=read('SECURITY.md'),roadmap=read('docs/roadmap.md'),models=read('skills/select-task-model/SKILL.md');
  assert.match(config,/## Suggested profile templates/);assert.match(config,/does not read `auth\.json`/);
- assert.match(config,/Subscription plan and remaining limits are not detected\./);assert.match(config,/offered only if all four routes are in the catalog/);
+ assert.match(config,/Subscription plan and remaining limits are not detected\./);assert.match(config,/offered only if every route \(all coder tiers included\) is in the catalog/);
  assert.match(config,/Nothing is trimmed, rewritten or substituted/);assert.match(config,/never overwritten/);assert.match(config,/`delivery-templates\.json`/);
  assert.match(readme,/Suggested profile templates/);assert.match(readme,/not a ranking/);assert.match(readme,/does not read credentials/);
  assert.match(security,/never read credentials/);assert.match(security,/is not provider consent/);

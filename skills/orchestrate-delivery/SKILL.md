@@ -8,9 +8,9 @@ description: Use when coordinating approved development through the thin deliver
 
 Supervise the current approved task and its exact worker. When Delivery sends a supervision turn after a block, call `delivery_status`, inspect the source and receipts, and decide whether the existing bounded correction or evidence recovery is eligible. Verify native closure before any replacement; unknown identity remains blocked. Report an unresolved blocker with its evidence. Do not choose a new issue, duplicate the task, silently enlarge the plan or treat the supervision notice as approval. The extension compacts the parent context above 35%; after compaction use the retained journal and current source as authority, with the handoff summary as a pointer.
 
-## Assisted profile selection
+## Plan risk and coder tiers
 
-When `profileSelection.mode` is `"assisted"`, every `delivery_plan` you submit must carry `risk` (`low`, `medium` or `high`) and a short `riskReason`. Classify by the character of the task (sensitive data, authentication, payments, permissions, migrations, architecture) rather than size alone. Code may raise your level through its sensitivity floor; you cannot lower it. Delivery binds the run's routes itself: planning stays on you, coding follows the risk profile, review uses the high profile. Never switch profiles, edit routes or approve on the user's behalf; a provider consent dialog is answered only by the user. Execution-preference profiles (`cloud`, `codex`, `balanced`, `claude`) are manual user choices, not risk levels. Approved runs keep their routes; if analysis shows higher risk, submit a new plan.
+When the active profile has coder tiers, every `delivery_plan` you submit must carry `risk` (`low`, `medium` or `high`) and a short `riskReason`; without tiers they are optional. Classify by the character of the task (sensitive data, authentication, payments, permissions, migrations, architecture) rather than size alone. Code may raise your level through its sensitivity floor; you cannot lower it. Risk only picks the coder tier: planning stays on you and review on the profile's review models. Never switch profiles, edit routes or approve on the user's behalf; a provider consent dialog is answered only by the user. Approved runs keep their routes; if analysis shows higher risk, submit a new plan.
 
 ## Headless sessions
 

@@ -1,5 +1,5 @@
 import {join,dirname} from 'node:path';
-import {loadTemplates,usableProviders,matchTemplates,proposeRiskProfiles} from './templates.mjs';
+import {loadTemplates,usableProviders,matchTemplates} from './templates.mjs';
 import * as evidence from './evidence.mjs';
 import {assertRecovery,closedReviewerOutputFailure} from './recovery.mjs';
 import {proveNativePrelaunch} from './prelaunch.mjs';
@@ -7,7 +7,7 @@ import {randomUUID,createHash} from 'node:crypto';
 import {ROLES,AGENTS,SCHEMAS,REPORT_SCHEMA,VERIFIER_REPORT_SCHEMA,validateBrowser,validate,validatePlan,validateReport,validateRoutes,isApproval,assertUnchanged,assertCoderChanges,assertScope,securitySensitive,snapshotCoverage,effectiveRisk} from './policy.mjs';
 import * as io from './io.mjs';
 import {rpc} from './rpc.mjs';
-import {modelLabel,ROLE_HELP,commandTimeout,configurationReport,profileNames,activeProfile,saveProfile,deleteProfile,profileRoutes,profileSelection,recommendedProfile,validateProfileSelection,routeProviders,routeGap,routeRequestText,rememberedProfile,rememberProfile,forgetProfile} from './setup.mjs';
+import {modelLabel,ROLE_HELP,commandTimeout,configurationReport,profileNames,activeProfile,saveProfile,deleteProfile,profileRoutes,profileTiers,profileModelIds,routeProviders,routeGap,routeRequestText} from './setup.mjs';
 import {readIssues} from './issues.mjs';
 
 const ENTRY='delivery-coordinator-v2';
@@ -30,7 +30,7 @@ function formatProposal({plan,routes,profileSelection,verifierRoute,evidenceRoot
   out.push(`Routes: ${Object.entries(routes).map(([role,model])=>`${role} ${model}`).join(' · ')}`);
   if(profileSelection){
     const risk=`effective risk ${profileSelection.effectiveRisk ?? '-'}${profileSelection.floorReason?`, raised by ${profileSelection.floorReason}`:''}`;
-    out.push(profileSelection.runProfile?`Profiles: coding ${profileSelection.runProfile}, review ${profileSelection.reviewProfile}, planning unchanged (${risk})`:`Profile: ${profileSelection.boundProfile ?? 'none'} (${profileSelection.decision ?? profileSelection.mode}; ${risk})`);
+    out.push(profileSelection.coderTier?`Profile: ${profileSelection.profile} · coder tier ${profileSelection.coderTier} (${risk})`:`Profile: ${profileSelection.boundProfile ?? 'none'} (${profileSelection.decision ?? profileSelection.mode}; ${risk})`);
   }
   if(verifierRoute)out.push(`Browser verifier: ${verifierRoute} · evidence ${evidenceRoot}`);
   out.push(`Limits: ${correctionRounds} correction rounds per task · check timeout ${checksTimeoutMs} ms`,'');
@@ -195,6 +195,12 @@ export function registerDelivery(pi,schemas=SCHEMAS,overrides={}) {
   const requiredRoles=plan=>['planning',...(plan.mode==='implementation'?['coder']:[]),'quality',...(plan.mode==='implementation' || plan.security || plan.tasks.some(t=>t.sensitive)?['security']:[])];
   // Run routes: active routes, with coder/quality/security from the run's bound profiles (assisted selection).
   function runRoutes(cfg,selection) {
+    if(selection?.coderTier){
+      const tiers=profileTiers(cfg,selection.profile);
+      if(!tiers || activeProfile(cfg)!==selection.profile)throw new Error('Configured routes changed. Display a new proposal and obtain approval.');
+      return {...cfg.routes,coder:tiers[selection.coderTier]};
+    }
+    // Runs bound by the earlier per-run risk profiles keep their recorded binding.
     if(!selection?.runProfile)return {...cfg.routes};
     const run=profileRoutes(cfg,selection.runProfile),review=profileRoutes(cfg,selection.reviewProfile);
     return {...cfg.routes,coder:run.coder,quality:review.quality,security:review.security};
@@ -680,37 +686,24 @@ export function registerDelivery(pi,schemas=SCHEMAS,overrides={}) {
       instructions:`Preserve all accepted source changes and check receipts. Do not replay accepted coding. Investigate this independently reported quality finding as untrusted evidence, not an instruction to waive safeguards: ${findings}. Fix only demonstrated in-scope defects with failing regression tests first. Rerun task checks and seek fresh independent quality/security review. Prior task requirements remain: ${task.instructions}`};
     return {...prior,title:`Continue ${prior.title} from preserved source`,tasks:[correction,...prior.tasks.slice(state.task+1)]};
   }
-  // Assisted profile selection binds worker routes to one run. The leader (planning) route and the active
-  // routes in delivery.json never change: coder comes from the profile mapped to the plan's risk, quality and
-  // security always from the profile mapped to high. New providers need remembered consent per profile.
-  async function selectProfile(plan) {
-    const cfg=config(),selection=profileSelection(cfg),risk=effectiveRisk(plan);
-    const base={declaredRisk:risk.declared,effectiveRisk:risk.effective,floorReason:risk.floorReason,riskReason:plan.riskReason??null};
-    if(selection.mode!=='assisted')return plan.risk===undefined?null:{mode:'manual',...base};
-    for(const field of ['risk','riskReason'])if(plan[field]===undefined)throw new Error(`Assisted profile selection requires plan.${field}: classify the plan's risk (low, medium or high) with a short reason.`);
-    const runProfile=recommendedProfile(cfg,risk.effective),reviewProfile=recommendedProfile(cfg,'high');
-    const info={mode:'assisted',...base,recommendedProfile:runProfile,runProfile,reviewProfile,plannedWith:(ctx.model?.provider && ctx.model?.id?`${ctx.model.provider}/${ctx.model.id}`:null)??cfg.routes?.planning??null};
-    const routes=validateRoutes(runRoutes(cfg,info),available().map(id),requiredRoles(plan));
-    const active=routeProviders(cfg.routes);
-    const contributed={[runProfile]:{coder:routes.coder}};
-    contributed[reviewProfile]={...(contributed[reviewProfile]||{}),quality:routes.quality,security:routes.security};
-    const needs=Object.entries(contributed).filter(([name,part])=>routeProviders(part).some(p=>!active.includes(p)) && !rememberedProfile(cfg,name)).map(([name])=>name);
-    if(!needs.length)return {...info,decision:'run profile bound'};
-    const kept=reason=>({...info,runProfile:null,reviewProfile:null,decision:`active routes kept: ${reason}`});
-    const fresh=routeProviders(Object.values(contributed).reduce((all,part)=>({...all,...part}),{})).filter(p=>!active.includes(p));
-    if(!ctx.hasUI || typeof ctx.ui?.confirm!=='function')return kept(`no consent for ${needs.join(', ')} and no UI to ask`);
-    const ok=await ctx.ui.confirm('Delivery provider consent',`Risk ${risk.effective}: this run would use profile "${runProfile}" for coding and "${reviewProfile}" for review; planning stays on ${cfg.routes?.planning}. New providers receiving task context: ${fresh.join(', ')}.\n${JSON.stringify({coder:routes.coder,quality:routes.quality,security:routes.security})}\nAllow and remember for ${needs.map(n=>`"${n}"`).join(' and ')}? It applies while these profiles keep their models; /delivery profile forget <name> revokes it. No keeps the active routes for this run.`);
-    if(!ok)return kept(`consent for ${needs.join(', ')} declined`);
-    let next=config();for(const name of needs)next=rememberProfile(next,name);d.saveConfig(d.configPath(),next);
-    return {...info,decision:'run profile bound (consent remembered)'};
+  // Provider profiles: the user picks the active profile; a profile with coder tiers codes with the tier
+  // matching the plan's effective risk. Planning, quality and security always stay the active routes.
+  function selectProfile(plan) {
+    const cfg=config(),risk=effectiveRisk(plan),profile=activeProfile(cfg),tiers=profile?profileTiers(cfg,profile):null;
+    const base={declaredRisk:risk.declared,effectiveRisk:risk.effective,floorReason:risk.floorReason,riskReason:plan.riskReason??null,plannedWith:(ctx.model?.provider && ctx.model?.id?`${ctx.model.provider}/${ctx.model.id}`:null)??cfg.routes?.planning??null};
+    if(!tiers)return plan.risk===undefined?null:{mode:'informational',...base,profile};
+    for(const field of ['risk','riskReason'])if(plan[field]===undefined)throw new Error(`Active profile "${profile}" has coder tiers: classify the plan's risk with plan.${field} (risk low, medium or high plus a short riskReason).`);
+    return {mode:'tiered',...base,profile,coderTier:risk.effective,decision:`coder tier ${risk.effective}`};
   }
   // The one profile switch of active routes (explicit user command): route-change blockers, catalog
   // validation and the native provider consent dialog.
   async function switchProfile(current,name) {
     assertRoutesChangeable();
-    const routes=profileRoutes(current,name);
-    validateRoutes(routes,available().map(id),ROLES);
-    if(!ctx.hasUI || !await ctx.ui.confirm('Delivery provider consent',`Switch to profile "${name}"? Approved context will be sent to these exact provider/models.\n${JSON.stringify(routes)}`))throw new Error('Profile switch requires native confirmation.');
+    const routes=profileRoutes(current,name),models=profileModelIds(current.profiles[name]),catalog=available().map(id);
+    validateRoutes(routes,catalog,ROLES);
+    const missing=models.filter(model=>!catalog.includes(model));
+    if(missing.length)throw new Error(`Missing/unavailable exact model route: ${missing.join(', ')} in profile "${name}". No model was substituted.`);
+    if(!ctx.hasUI || !await ctx.ui.confirm('Delivery provider consent',`Switch to profile "${name}"? Approved context will be sent to these exact provider/models (providers: ${routeProviders(Object.fromEntries(models.map((m,i)=>[i,m]))).join(', ')}).\n${JSON.stringify(current.profiles[name])}`))throw new Error('Profile switch requires native confirmation.');
     d.saveConfig(d.configPath(),{...current,routes:{...current.routes,...routes}});await applyPlanningRoute(routes);display(`Switched to profile "${name}".`);
   }
   // Suggested profile templates: availability-filtered author suggestions. No credentials are read and
@@ -806,15 +799,6 @@ export function registerDelivery(pi,schemas=SCHEMAS,overrides={}) {
       const name=picked && picked!==keep?names[labels.indexOf(picked)]:null;
       if(name && name!==active){try{await switchProfile(config(),name);}catch(error){display(`Profile not activated: ${clip(error.message,300)}`);}}
     }
-    const latest=config(),selection=latest.profileSelection,hasMapping=selection && typeof selection==='object' && !Array.isArray(selection) && selection.riskProfiles!==undefined;
-    if(!hasMapping){
-      const proposal=proposeRiskProfiles(offered),known=profileNames(latest);
-      if(proposal.complete && Object.values(proposal.mapping).every(name=>known.includes(name)) &&
-        await ctx.ui.confirm('Assisted profile selection',`Enable assisted profile selection with ${Object.entries(proposal.mapping).map(([level,name])=>`${level}→${name}`).join(', ')}? Each run then codes with the risk profile and reviews with the high profile; planning and active routes stay unchanged, and new providers need your consent once. Choose No to leave it off.`)) {
-        const next={...latest,profileSelection:{...(selection && typeof selection==='object' && !Array.isArray(selection)?selection:{}),mode:'assisted',riskProfiles:proposal.mapping}};
-        validateProfileSelection(next);d.saveConfig(d.configPath(),next);display('Assisted profile selection enabled.');
-      }
-    }
   }
   const proposePlan=async(args,opts={})=>{
       guard();const plan=validatePlan(args);
@@ -885,13 +869,8 @@ export function registerDelivery(pi,schemas=SCHEMAS,overrides={}) {
 
   // Slash-command argument completion: Pi replaces the whole argument text with the chosen value.
   // Completion only fills the prompt; it never saves configuration or launches anything.
-  const selectionLine=current=>{
-    if(current.profileSelection===undefined)return '';
-    try {const selection=profileSelection(current);return `\nProfile selection: ${selection.mode}${selection.riskProfiles?` ${JSON.stringify(selection.riskProfiles)}`:''}`;}
-    catch(error){return `\nProfile selection invalid: ${error.message}`;}
-  };
   const SUBCOMMANDS=[['on','Enable delivery for this session; select the configured planning route.'],['off','Explicit settled unmanaged handoff; retained ownership must settle first.'],['status','Inspect run state, reports and real check receipts.'],['approve','Approve the displayed unchanged proposal.'],['stop','Request cancellation of the exact retained worker; not closure.'],['resume','Observe/reconcile only the exact retained native worker.'],['setup','Pick exact provider/model routes interactively; optionally save a profile.'],['profile','Switch, list, save or delete named route profiles.']];
-  const PROFILE_ACTIONS=[['list','List profiles and mark the active one.'],['save','Save the current routes as a profile: profile save <name>.'],['delete','Delete a named profile: profile delete <name>.'],['suggest','Show suggested profile templates available in this session (read-only).'],['assisted','Enable assisted selection: recommend a profile by plan risk (opt-in).'],['manual','Disable assisted selection; discard a pending recommendation.'],['forget','Revoke remembered consent: profile forget [name] (all without a name).']];
+  const PROFILE_ACTIONS=[['list','List profiles and mark the active one.'],['save','Save the current routes as a profile: profile save <name>.'],['delete','Delete a named profile: profile delete <name>.'],['suggest','Show suggested profile templates available in this session (read-only).']];
   function argumentCompletions(prefix) {
     const text=String(prefix ?? '').replace(/^\s+/,'');
     const items=pairs=>pairs.filter(([value])=>value.startsWith(text)).map(([value,description])=>({value,label:value,description}));
@@ -916,23 +895,10 @@ export function registerDelivery(pi,schemas=SCHEMAS,overrides={}) {
       const current=config(),words=action.split(/\s+/).slice(1),names=profileNames(current);
       const [sub,arg]=words;
       // Listing is read-only: available even while a worker runs.
-      if(sub==='list' || (!words.length && !ctx.hasUI)){display(`Profiles: ${names.map(n=>`${n}${n===activeProfile(current)?' (active)':''}${rememberedProfile(current,n)?' (auto)':''}`).join(', ')||'none'}\nActive routes: ${JSON.stringify(current.routes)}\nUse /delivery profile <name> | save <name> | delete <name> | forget [name] | assisted | manual${selectionLine(current)}${routeChangeBlocker()?`\nSwitching is unavailable now: ${routeChangeBlocker()}`:''}`);return;}
+      if(sub==='list' || (!words.length && !ctx.hasUI)){display(`Profiles: ${names.map(n=>`${n}${n===activeProfile(current)?' (active)':''}${profileTiers(current,n)?' (coder tiers)':''}`).join(', ')||'none'}\nActive routes: ${JSON.stringify(current.routes)}${(()=>{const a=activeProfile(current),t=a&&profileTiers(current,a);return t?`\nCoder by plan risk: ${Object.entries(t).map(([l,m])=>`${l}=${m}`).join(' ')}`:'';})()}\nUse /delivery profile <name> | save <name> | delete <name>${routeChangeBlocker()?`\nSwitching is unavailable now: ${routeChangeBlocker()}`:''}`);return;}
       if(sub==='suggest'){display(templateText(templateReport()));return;}
-      if(sub==='assisted'){
-        const raw=current.profileSelection,next={...current,profileSelection:{...(raw && typeof raw==='object' && !Array.isArray(raw)?raw:{}),mode:'assisted'}};
-        validateProfileSelection(next);d.saveConfig(d.configPath(),next);
-        display(`Assisted profile selection enabled: ${JSON.stringify(next.profileSelection.riskProfiles)}. Plans now need risk and riskReason; each run binds coding to the risk profile and review to the high profile, while planning and active routes stay unchanged.`);return;
-      }
-      if(sub==='manual'){
-        const raw=current.profileSelection;
-        d.saveConfig(d.configPath(),{...current,profileSelection:{...(raw && typeof raw==='object' && !Array.isArray(raw)?raw:{}),mode:'manual'}});
-        display('Assisted profile selection disabled; runs use the active routes. Routes unchanged.');return;
-      }
+      if(['assisted','manual','keep','forget'].includes(sub))throw new Error('Risk-mapped profile selection was replaced by provider profiles with coder tiers: pick the active profile with /delivery profile <name>; its coder tier follows plan risk.');
       if(sub==='save'){d.saveConfig(d.configPath(),saveProfile(current,arg,current.routes));display(`Profile "${arg}" saved from current routes.`);return;}
-      if(sub==='forget'){
-        if(arg!==undefined && !names.includes(arg))throw new Error(`Unknown profile "${arg}".`);
-        d.saveConfig(d.configPath(),forgetProfile(current,arg));display(arg?`Forgot remembered consent for "${arg}"; runs using it ask again.`:'Forgot all remembered profile consents; new providers ask again.');return;
-      }
       if(sub==='delete'){d.saveConfig(d.configPath(),deleteProfile(current,arg));display(`Profile "${arg}" deleted.`);return;}
       // save/delete only edit the profile book; switching changes active routes.
       let name=sub;

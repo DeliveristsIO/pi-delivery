@@ -2,86 +2,33 @@
   "version": 1,
   "templates": [
     {
-      "name": "economy",
-      "description": "Lower-cost routes for small, low-risk changes.",
-      "routes": {
-        "planning": "ollama-cloud/mimo-v2.6-pro",
-        "coder": "ollama-cloud/glm-5.3-flash",
-        "quality": "ollama-cloud/deepseek-v4.1-flash",
-        "security": "ollama-cloud/glm-5.4"
-      },
-      "riskLevels": ["low"]
-    },
-    {
-      "name": "daily",
-      "description": "Standard day-to-day work.",
-      "routes": {
-        "planning": "anthropic/claude-sonnet-5-5",
-        "coder": "ollama-cloud/minimax-m3",
-        "quality": "openai-codex/gpt-6.2-sol",
-        "security": "anthropic/claude-opus-5-5"
-      },
-      "riskLevels": ["medium"]
-    },
-    {
-      "name": "premium",
-      "description": "Strongest configured routes for complex or sensitive work.",
+      "name": "claude",
+      "description": "Anthropic plans, codes and checks security; Codex reviews quality. Coder tier follows plan risk.",
       "routes": {
         "planning": "anthropic/claude-fable-5-2",
-        "coder": "anthropic/claude-opus-5-5",
+        "coder": {"low": "anthropic/claude-sonnet-5-5", "medium": "anthropic/claude-sonnet-5-5", "high": "anthropic/claude-opus-5-5"},
         "quality": "openai-codex/gpt-6.3-astra",
         "security": "anthropic/claude-opus-5-5"
-      },
-      "riskLevels": ["high"]
-    },
-    {
-      "name": "balanced",
-      "description": "Mixed providers to spread usage.",
-      "routes": {
-        "planning": "anthropic/claude-sonnet-5-5",
-        "coder": "ollama-cloud/mimo-v2.6-pro",
-        "quality": "ollama-cloud/glm-5.4",
-        "security": "openai-codex/gpt-6.2-sol"
-      }
-    },
-    {
-      "name": "cloud",
-      "description": "Ollama Cloud only.",
-      "routes": {
-        "planning": "ollama-cloud/kimi-k3.1-pro",
-        "coder": "ollama-cloud/kimi-k2.7-code",
-        "quality": "ollama-cloud/glm-5.4",
-        "security": "ollama-cloud/deepseek-v4-pro:0813"
       }
     },
     {
       "name": "codex",
-      "description": "Codex implements; Anthropic plans and reviews.",
+      "description": "Codex plans, codes and checks security; Anthropic reviews quality. Coder tier follows plan risk.",
       "routes": {
-        "planning": "anthropic/claude-sonnet-5-5",
-        "coder": "openai-codex/gpt-6.2-sol",
-        "quality": "anthropic/claude-sonnet-5-5",
-        "security": "anthropic/claude-opus-5-5"
-      }
-    },
-    {
-      "name": "claude",
-      "description": "Anthropic only.",
-      "routes": {
-        "planning": "anthropic/claude-opus-5-5",
-        "coder": "anthropic/claude-sonnet-5-5",
+        "planning": "openai-codex/gpt-6.3-astra",
+        "coder": {"low": "openai-codex/gpt-6.2-sol", "medium": "openai-codex/gpt-6.2-sol", "high": "openai-codex/gpt-6.3-astra"},
         "quality": "anthropic/claude-opus-5-5",
-        "security": "anthropic/claude-opus-5-5"
+        "security": "openai-codex/gpt-6.3-astra"
       }
     },
     {
-      "name": "experimental",
-      "description": "Newer or less proven models; expect to inspect results.",
+      "name": "ollama",
+      "description": "Ollama Cloud flash models to spare usage limits; Codex reviews quality. Coder tier follows plan risk.",
       "routes": {
-        "planning": "ollama-cloud/glm-5.4",
-        "coder": "ollama-cloud/minimax-m3.1-flash",
-        "quality": "ollama-cloud/mimo-v2.6-pro",
-        "security": "openai-codex/gpt-6.2-sol"
+        "planning": "ollama-cloud/deepseek-v4.1-flash",
+        "coder": {"low": "ollama-cloud/glm-5.3-flash", "medium": "ollama-cloud/minimax-m3.1-flash", "high": "ollama-cloud/mimo-v2.6-flash"},
+        "quality": "openai-codex/gpt-6.3-astra",
+        "security": "ollama-cloud/deepseek-v4.1-flash"
       }
     }
   ]

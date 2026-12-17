@@ -32,23 +32,17 @@ export function configurationReport(config) {
   const inactiveSettings=[];
   const ignored=path=>inactiveSettings.push({path,reason:'Retained in configuration; not used by the coordinator.'});
   for(const role of Object.keys(config.routes || {}))if(!roles.includes(role))ignored(`routes.${role}`);
-  for(const key of Object.keys(config))if(!['version','routes','approval','commit','timeouts','profiles','profileSelection','profileConsents'].includes(key))ignored(key);
-  const selection=config.profileSelection;
-  if(selection && typeof selection==='object' && !Array.isArray(selection)){
-    for(const key of Object.keys(selection))if(!['mode','riskProfiles'].includes(key))ignored(`profileSelection.${key}`);
-    if(selection.riskProfiles && typeof selection.riskProfiles==='object' && !Array.isArray(selection.riskProfiles))for(const key of Object.keys(selection.riskProfiles))if(!RISK_LEVELS.includes(key))ignored(`profileSelection.riskProfiles.${key}`);
-  }
+  for(const key of Object.keys(config))if(!['version','routes','approval','commit','timeouts','profiles'].includes(key))ignored(key);
   for(const key of Object.keys(config.timeouts || {}))if(key!=='commandMs')ignored(`timeouts.${key}`);
   return {
     active:{
       routes:Object.fromEntries(roles.filter(role=>config.routes?.[role]!==undefined).map(role=>[role,config.routes[role]])),
       profiles:profileNames(config),
       activeProfile:activeProfile(config),
-      rememberedProfiles:rememberedProfiles(config),
+      coderTiers:(()=>{const name=activeProfile(config);return name?profileTiers(config,name):null;})(),
       approval:config.approval==='manual'?'manual':'autonomous',
       commit:config.commit!==false,
       timeouts:{commandMs:commandTimeout(config)},
-      ...(config.profileSelection!==undefined?{profileSelection:selectionReport(config)}:{}),
     },
     inactiveSettings,
   };
@@ -60,7 +54,7 @@ const PROFILE_NAME=/^[A-Za-z0-9][A-Za-z0-9_.-]{0,39}$/;
 const PROFILE_ROLES=['planning','coder','quality','security'];
 export function profileNames(config) {
   const profiles=config.profiles;
-  return profiles && typeof profiles==='object' && !Array.isArray(profiles) ? Object.keys(profiles).filter(name=>PROFILE_NAME.test(name) && PROFILE_ROLES.every(role=>typeof profiles[name]?.[role]==='string' && profiles[name][role])) : [];
+  return profiles && typeof profiles==='object' && !Array.isArray(profiles) ? Object.keys(profiles).filter(name=>PROFILE_NAME.test(name) && PROFILE_ROLES.every(role=>validRole(role,profiles[name]?.[role]))) : [];
 }
 // Words the /delivery profile command interprets itself; new profiles cannot take them.
 export const RESERVED_PROFILE_NAMES=['assisted','manual','keep','list','save','delete','suggest','forget'];
@@ -69,90 +63,56 @@ export function checkProfileName(name) {
   if(RESERVED_PROFILE_NAMES.includes(name))throw new Error(`Profile name "${name}" is reserved for /delivery profile subcommands (${RESERVED_PROFILE_NAMES.join(', ')}).`);
   return name;
 }
+// Provider profiles: planning, quality and security are one exact model; coder is one model or
+// {low, medium, high} tiers chosen per run by the plan's effective risk.
+const isPlain=value=>Boolean(value) && typeof value==='object' && !Array.isArray(value);
+const isTierMap=value=>isPlain(value) && Object.keys(value).length===RISK_LEVELS.length && RISK_LEVELS.every(level=>typeof value[level]==='string' && value[level]);
+const validRole=(role,value)=>(typeof value==='string' && Boolean(value)) || (role==='coder' && isTierMap(value));
 export function saveProfile(config,name,routes) {
   checkProfileName(name);
   const saved={};
   for(const role of PROFILE_ROLES){
-    if(typeof routes?.[role]!=='string' || !routes[role])throw new Error(`Cannot save profile: route "${role}" is not configured.`);
-    saved[role]=routes[role];
+    if(!validRole(role,routes?.[role]))throw new Error(`Cannot save profile: route "${role}" is not configured.`);
+    saved[role]=typeof routes[role]==='string'?routes[role]:{...routes[role]};
   }
   return {...config,profiles:{...(config.profiles||{}),[name]:saved}};
 }
 export function deleteProfile(config,name) {
   if(!profileNames(config).includes(name))throw new Error(`Unknown profile "${name}".`);
   const {[name]:_removed,...rest}=config.profiles;
-  return forgetProfile({...config,profiles:rest},name);
-}
-// Remembered provider consent: the exact routes a user allowed assisted selection to switch to without
-// a dialog. It applies only while the profile still has exactly these routes; any edit invalidates it.
-export function rememberedProfile(config,name) {
-  const consent=config?.profileConsents?.[name];
-  if(!isPlain(config?.profileConsents) || !isPlain(consent) || !profileNames(config).includes(name))return false;
-  const routes=config.profiles[name];
-  return Object.keys(consent).length===PROFILE_ROLES.length && PROFILE_ROLES.every(role=>consent[role]===routes[role]);
-}
-export const rememberedProfiles=config=>profileNames(config).filter(name=>rememberedProfile(config,name));
-export function rememberProfile(config,name) {
-  const routes=profileRoutes(config,name);
-  return {...config,profileConsents:{...(isPlain(config.profileConsents)?config.profileConsents:{}),[name]:routes}};
-}
-// Without a name every remembered consent is forgotten.
-export function forgetProfile(config,name) {
-  if(!isPlain(config.profileConsents))return config;
-  if(name===undefined){const {profileConsents:_all,...rest}=config;return rest;}
-  const {[name]:_removed,...kept}=config.profileConsents;
-  return {...config,profileConsents:kept};
+  return {...config,profiles:rest};
 }
 export function profileRoutes(config,name) {
   if(!profileNames(config).includes(name))throw new Error(`Unknown profile "${name}". Known: ${profileNames(config).join(', ')||'none'}.`);
   const profile=config.profiles[name];
   return Object.fromEntries(PROFILE_ROLES.map(role=>{
-    if(typeof profile?.[role]!=='string' || !profile[role])throw new Error(`Profile "${name}" lacks route "${role}".`);
-    return [role,profile[role]];
+    if(!validRole(role,profile?.[role]))throw new Error(`Profile "${name}" lacks route "${role}".`);
+    return [role,typeof profile[role]==='string'?profile[role]:profile[role].high];
   }));
+}
+// Coder tiers of a profile, or null for a single coder model. Active routes hold the high tier.
+export function profileTiers(config,name) {
+  if(!profileNames(config).includes(name))return null;
+  const coder=config.profiles[name].coder;
+  return typeof coder==='string'?null:{...coder};
+}
+// Every exact model a profile can use (all coder tiers included), for catalog checks and consent.
+export function profileModelIds(profile) {
+  return [...new Set(PROFILE_ROLES.flatMap(role=>typeof profile?.[role]==='string'?[profile[role]]:isTierMap(profile?.[role])?RISK_LEVELS.map(level=>profile[role][level]):[]))];
 }
 // Name of the profile whose routes equal the current routes, if any.
 export function activeProfile(config) {
-  return profileNames(config).find(name=>PROFILE_ROLES.every(role=>config.profiles[name][role]===config.routes?.[role]))||null;
+  // A tiered profile wins over a flat one with the same routes (its high tier equals them).
+  const matches=profileNames(config).filter(name=>profileMatchesRoutes(config,name));
+  return matches.find(name=>typeof config.profiles[name].coder!=='string')||matches[0]||null;
 }
 
-// Assisted profile selection (opt-in). Only the exact string "assisted" enables it; the mapping holds
-// profile NAMES only. Invalid configuration fails closed: no fallback to the active routes or any other profile.
-const isPlain=value=>value && typeof value==='object' && !Array.isArray(value);
-export function profileSelection(config) {
-  const raw=config?.profileSelection;
-  if(!isPlain(raw) || raw.mode!=='assisted')return {mode:'manual',riskProfiles:isPlain(raw?.riskProfiles)?{...raw.riskProfiles}:undefined};
-  if(!isPlain(raw.riskProfiles))throw new Error('profileSelection.riskProfiles must map low, medium and high to profile names. Edit delivery.json or run /delivery profile manual.');
-  for(const level of RISK_LEVELS)if(typeof raw.riskProfiles[level]!=='string' || !raw.riskProfiles[level])throw new Error(`profileSelection.riskProfiles.${level} must be a profile name. Edit delivery.json or run /delivery profile manual.`);
-  return {mode:'assisted',riskProfiles:Object.fromEntries(RISK_LEVELS.map(level=>[level,raw.riskProfiles[level]]))};
-}
-function checkMappedProfile(config,level,name) {
-  if(!profileNames(config).includes(name))throw new Error(`profileSelection.riskProfiles.${level} names profile "${name}", which does not exist or is incomplete. Known: ${profileNames(config).join(', ')||'none'}. No profile was substituted.`);
-  return name;
-}
-// Used before enabling the mode: every level must map to an existing complete profile.
-export function validateProfileSelection(config) {
-  const selection=profileSelection(config);
-  if(selection.mode!=='assisted')throw new Error('profileSelection.mode is not "assisted".');
-  for(const level of RISK_LEVELS)checkMappedProfile(config,level,selection.riskProfiles[level]);
-  return selection;
-}
-export function recommendedProfile(config,level) {
-  const selection=profileSelection(config);
-  if(selection.mode!=='assisted')throw new Error('Assisted profile selection is not enabled.');
-  if(!RISK_LEVELS.includes(level))throw new Error(`Unknown risk level "${level}".`);
-  return checkMappedProfile(config,level,selection.riskProfiles[level]);
-}
 export function profileMatchesRoutes(config,name) {
-  return profileNames(config).includes(name) && PROFILE_ROLES.every(role=>config.profiles[name][role]===config.routes?.[role]);
+  if(!profileNames(config).includes(name))return false;
+  const routes=profileRoutes(config,name);
+  return PROFILE_ROLES.every(role=>routes[role]===config.routes?.[role]);
 }
 export const routeProviders=routes=>[...new Set(Object.values(routes||{}).filter(route=>typeof route==='string').map(route=>route.split('/')[0]))];
-function selectionReport(config) {
-  const raw=config.profileSelection;
-  if(!isPlain(raw))return {mode:'manual',error:'profileSelection must be an object.'};
-  try {const selection=profileSelection(config);return {mode:selection.mode,...(selection.riskProfiles?{riskProfiles:selection.riskProfiles}:{})};}
-  catch(error){return {mode:'assisted',error:error.message};}
-}
 
 // Guided setup: roles whose route is missing or not in the session catalog.
 export function routeGap(routes,availableIds) {

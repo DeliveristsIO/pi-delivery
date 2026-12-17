@@ -2,7 +2,7 @@ import {readFileSync,realpathSync} from 'node:fs';
 import {dirname,resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {RISK_LEVELS} from './policy.mjs';
-import {checkProfileName} from './setup.mjs';
+import {checkProfileName,profileModelIds} from './setup.mjs';
 
 // Suggested profile templates: author-written, exact route IDs, filtered by what the session catalog offers.
 // Nothing here reads credentials or ranks models; availability is the only signal.
@@ -21,7 +21,7 @@ export function validateTemplateFile(data,source='templates') {
   return data.templates.map((template,index)=>{
     const at=`${source}.templates[${index}]`;
     if(!isPlain(template))throw new Error(`${at}: expected an object`);
-    for(const key of Object.keys(template))if(!['name','description','routes','riskLevels'].includes(key))throw new Error(`${at}: unsupported field ${key}`);
+    for(const key of Object.keys(template))if(!['name','description','routes'].includes(key))throw new Error(`${at}: unsupported field ${key}`);
     try{checkProfileName(template.name);}catch(error){throw new Error(`${at}.name: ${error.message}`);}
     if(seen.has(template.name))throw new Error(`${at}.name: duplicate template "${template.name}"`);
     seen.add(template.name);
@@ -29,17 +29,16 @@ export function validateTemplateFile(data,source='templates') {
     if(!isPlain(template.routes))throw new Error(`${at}.routes: expected an object`);
     for(const key of Object.keys(template.routes))if(!ROLES.includes(key))throw new Error(`${at}.routes: unsupported role ${key}`);
     const routes={};
+    const exact=(route,path)=>{if(typeof route!=='string' || route.length>256 || !ROUTE.test(route))throw new Error(`${path}: expected an exact provider/model ID`);return route;};
     for(const role of ROLES){
       const route=template.routes[role];
-      if(typeof route!=='string' || route.length>256 || !ROUTE.test(route))throw new Error(`${at}.routes.${role}: expected an exact provider/model ID`);
-      routes[role]=route;
+      // coder may be {low, medium, high} tiers chosen per run by plan risk.
+      if(role==='coder' && isPlain(route)){
+        for(const key of Object.keys(route))if(!RISK_LEVELS.includes(key))throw new Error(`${at}.routes.coder: unsupported tier ${key}`);
+        routes.coder=Object.fromEntries(RISK_LEVELS.map(level=>[level,exact(route[level],`${at}.routes.coder.${level}`)]));
+      }else routes[role]=exact(route,`${at}.routes.${role}`);
     }
-    let riskLevels;
-    if(template.riskLevels!==undefined){
-      if(!Array.isArray(template.riskLevels) || template.riskLevels.some(level=>!RISK_LEVELS.includes(level)) || new Set(template.riskLevels).size!==template.riskLevels.length)throw new Error(`${at}.riskLevels: expected unique values of ${RISK_LEVELS.join(', ')}`);
-      riskLevels=[...template.riskLevels];
-    }
-    return {name:template.name,description:template.description,routes,...(riskLevels?{riskLevels}:{})};
+    return {name:template.name,description:template.description,routes};
   });
 }
 
@@ -78,7 +77,7 @@ export function usableProviders(models) {
 export function matchTemplates(templates,availableIds) {
   const available=new Set(availableIds),offered=[],unavailable=[];
   for(const template of templates){
-    const missing=[...new Set(Object.values(template.routes).filter(route=>!available.has(route)))];
+    const missing=profileModelIds(template.routes).filter(route=>!available.has(route));
     if(!missing.length){offered.push(template);continue;}
     const reasons=[...new Set(missing.map(route=>{
       const provider=route.split('/')[0];
@@ -87,13 +86,4 @@ export function matchTemplates(templates,availableIds) {
     unavailable.push({name:template.name,description:template.description,reasons});
   }
   return {offered,unavailable};
-}
-// First offered template per level in file order. Levels without a template stay unmapped; nothing is guessed.
-export function proposeRiskProfiles(templates) {
-  const mapping={},missingLevels=[];
-  for(const level of RISK_LEVELS){
-    const found=templates.find(template=>template.riskLevels?.includes(level));
-    if(found)mapping[level]=found.name;else missingLevels.push(level);
-  }
-  return {mapping,missingLevels,complete:missingLevels.length===0};
 }
